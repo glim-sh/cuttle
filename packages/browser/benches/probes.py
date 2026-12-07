@@ -470,6 +470,269 @@ PROBES["reportingobserver"] = r"""async () => {
   return {present: true, reports: [...new Set(got)].sort()};
 }"""
 
+# Clearcote window-globals-vs-baseline and friends: an interface Google Chrome
+# ships and an unbranded build compiles out is scored by absence alone.
+PROBES["names"] = r"""async () => {
+  const own = o => Object.getOwnPropertyNames(o).sort();
+  const PERMS = ['accelerometer', 'ambient-light-sensor', 'ar', 'background-fetch', 'background-sync',
+    'bluetooth', 'camera', 'captured-surface-control', 'clipboard-read', 'clipboard-write', 'display-capture',
+    'fullscreen', 'geolocation', 'gyroscope', 'handtracking', 'idle-detection', 'keyboard-lock', 'local-fonts',
+    'local-network', 'local-network-access', 'loopback-network', 'magnetometer', 'microphone', 'midi', 'nfc',
+    'notifications', 'payment-handler', 'periodic-background-sync', 'persistent-storage', 'pointer-lock', 'push',
+    'screen-wake-lock', 'speaker-selection', 'storage-access', 'system-wake-lock', 'top-level-storage-access',
+    'vr', 'web-app-installation', 'web-printing', 'window-management', 'window-placement'];
+  const permissions = {};
+  await Promise.all(PERMS.map(async n => {
+    try { permissions[n] = (await Promise.race([navigator.permissions.query({name: n}),
+      new Promise(r => setTimeout(() => r({state: 'never settled'}), 3000))])).state; }
+    catch (e) { permissions[n] = 'error:' + e.name + ': ' + String(e.message).slice(0, 80); }
+  }));
+  const fp = document.featurePolicy;
+  return {window: own(window).filter(n => n !== '__probe'), navigator: own(Navigator.prototype),
+    document: own(Document.prototype),
+    featurePolicy: fp ? fp.features().slice().sort() : null,
+    featurePolicyAllowed: fp ? fp.allowedFeatures().slice().sort() : null,
+    permissions: Object.fromEntries(Object.entries(permissions).sort())};
+}"""
+
+# Clearcote math-tanh-os-vs-ua: since V8 routes Math.tanh to std::tanh the last
+# bits are the host libm's. Every unary Math function over CreepJS's inputs,
+# Clearcote's, and a spread; exact bits, since these feed a persona lookup.
+PROBES["math"] = r"""async () => {
+  const f64 = new Float64Array(1), u32 = new Uint32Array(f64.buffer);
+  const hx = v => { f64[0] = v; return u32[1].toString(16).padStart(8, '0') + u32[0].toString(16).padStart(8, '0'); };
+  const M = Math, n = 0.123, bigN = 5.860847362277284e+38;
+  const IN = [['0.7', 0.7], ['0.8', 0.8], ['0.9', 0.9],
+    ['n', n], ['bigN', bigN], ['1e308', 1e308], ['-1e308', -1e308], ['1e300', 1e300], ['1e-310', 1e-310],
+    ['PI', M.PI], ['E', M.E], ['LN2', M.LN2], ['LN10', M.LN10], ['LOG2E', M.LOG2E], ['LOG10E', M.LOG10E],
+    ['SQRT1_2', M.SQRT1_2], ['SQRT2', M.SQRT2], ['1', 1], ['2', 2], ['100', 100], ['0.5', 0.5],
+    ['13E', 13 * M.E], ['57E', 57 * M.E], ['34E', 34 * M.E], ['39E', 39 * M.E], ['6E', 6 * M.E],
+    ['21LN2', 21 * M.LN2], ['51LN2', 51 * M.LN2], ['11LN2', 11 * M.LN2], ['35LN2', 35 * M.LN2], ['6LN2', 6 * M.LN2],
+    ['21LOG2E', 21 * M.LOG2E], ['492LOG2E', 492 * M.LOG2E], ['43LOG2E', 43 * M.LOG2E], ['110LOG2E', 110 * M.LOG2E], ['10LOG2E', 10 * M.LOG2E],
+    ['25SQRT2', 25 * M.SQRT2], ['502SQRT2', 502 * M.SQRT2], ['21SQRT2', 21 * M.SQRT2], ['17SQRT2', 17 * M.SQRT2],
+    ['50SQRT1_2', 50 * M.SQRT1_2], ['21SQRT1_2', 21 * M.SQRT1_2], ['2SQRT1_2', 2 * M.SQRT1_2], ['35SQRT1_2', 35 * M.SQRT1_2], ['34SQRT1_2', 34 * M.SQRT1_2],
+    ['17LOG10E', 17 * M.LOG10E], ['2LOG10E', 2 * M.LOG10E], ['7LOG10E', 7 * M.LOG10E], ['10LOG10E', 10 * M.LOG10E],
+    ...[0.01, 0.05, 0.1, 0.2, 0.25, 0.3, 1 / 3, 0.4, 0.6, 0.75, 0.95, 0.99, 1.1, 1.25, 1.5, 1.75, 2.5, 3, 4, 5,
+      7.5, 10, 15, 19, 20, 22, 30, 50, 1000, 12345.678, 1e6 + 0.1, 1e10, 1e15, 1e22, 1e-5, 1e-8, 1e-15, 1e-300,
+      -0.7, -0.8, -0.5, -0.123, -2, -10, 0.0001, 3e-6, 0.69314, 2 ** 53, 0.987654321, 1.0000001].map(v => [String(v), v]),
+    ['0', 0], ['-0', -0], ['Infinity', Infinity], ['-Infinity', -Infinity], ['NaN', NaN]];
+  const xs = IN.map(([, v]) => v);
+  const UNARY = Object.getOwnPropertyNames(M).filter(k => typeof M[k] === 'function' && M[k].length === 1 && k !== 'sumPrecise').sort();
+  const unary = {};
+  for (const k of UNARY) unary[k] = xs.map(x => hx(M[k](x)));
+  const binary = {
+    'atan2(x,2)': xs.map(x => hx(M.atan2(x, 2))), 'atan2(1,x)': xs.map(x => hx(M.atan2(1, x))),
+    'pow(x,-100)': xs.map(x => hx(M.pow(x, -100))), 'pow(x,0.5)': xs.map(x => hx(M.pow(x, 0.5))),
+    'pow(x,1/3)': xs.map(x => hx(M.pow(x, 1 / 3))), 'pow(x,2.5)': xs.map(x => hx(M.pow(x, 2.5))),
+    'pow(2,x)': xs.map(x => hx(M.pow(2, x))), 'x**-100': xs.map(x => hx(x ** -100)),
+    'hypot(x,3)': xs.map(x => hx(M.hypot(x, 3))), 'hypot(x,0.7x)': xs.map(x => hx(M.hypot(x, 0.7 * x))),
+  };
+  return {inputs: IN.map(([l]) => l), inputBits: xs.map(hx), functions: UNARY, unary, binary,
+    tanhClearcote: [M.tanh(0.7), M.tanh(0.8), M.tanh(0.9)].map(String),
+    creepjsPolyfill: hx(2e-3 ** -100)};
+}"""
+
+# Clearcote gzip-os-byte-vs-os, blob-native-endings-vs-ua, url-drive-letter-vs-os:
+# compile-time OS constants that reach the page.
+PROBES["os_oracles"] = r"""async () => {
+  const gz = async fmt => new Uint8Array(await new Response(new Blob(['x']).stream()
+    .pipeThrough(new CompressionStream(fmt))).arrayBuffer());
+  const g = await gz('gzip');
+  return {gzipHeader: Array.from(g.slice(0, 10)), gzipOS: g[9],
+    blobNativeSize: new Blob(['a\nb'], {endings: 'native'}).size,
+    blobTransparentSize: new Blob(['a\nb']).size,
+    urlDriveLetter: (() => { try { return new URL('C:/x').protocol; } catch (e) { return 'error:' + e.name; } })()};
+}"""
+
+# Clearcote last-modified-vs-date-zone: with no Last-Modified header Blink formats
+# "now" in the OS zone, while Date follows ICU (where a timezone spoof lands).
+PROBES["last_modified"] = r"""async () => {
+  const lm = document.lastModified, now = new Date();
+  return {lastModified: lm, date: now.toString(), gapMinutes: Math.round((new Date(lm) - now) / 60000),
+    offsetMinutes: now.getTimezoneOffset(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    temporal: typeof Temporal !== 'undefined' ? Temporal.Now.timeZoneId() : null};
+}"""
+
+# Clearcote intl-is-a-chrome-ui-locale / validation-message-vs-intl: the renderer's
+# resource bundle (validationMessage) and ICU's default (Intl) must agree.
+PROBES["locale"] = r"""async () => {
+  const i = document.createElement('input'); i.required = true;
+  const e = document.createElement('input'); e.type = 'email'; e.value = 'x';
+  return {intl: Intl.DateTimeFormat().resolvedOptions().locale, number: new Intl.NumberFormat().resolvedOptions().locale,
+    collator: new Intl.Collator().resolvedOptions().locale, requiredMessage: i.validationMessage,
+    emailMessage: e.validationMessage, language: navigator.language, languages: navigator.languages,
+    dateString: new Date(0).toLocaleDateString(), numberString: (1234567.891).toLocaleString(),
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone};
+}"""
+
+# botstop F3 / Clearcote builtin-ai-vs-chrome-branding: Google Chrome settles
+# availability() quickly; a build without the optimization guide never settles.
+PROBES["builtin_ai"] = r"""async () => {
+  const names = ['LanguageDetector', 'Summarizer', 'Translator', 'LanguageModel', 'Writer', 'Rewriter', 'Proofreader'];
+  const args = {Translator: [{sourceLanguage: 'en', targetLanguage: 'de'}]};
+  const one = async n => {
+    const api = self[n], t0 = performance.now();
+    if (!api) return {type: typeof api};
+    if (typeof api.availability !== 'function') return {type: typeof api, availability: 'no method'};
+    let v;
+    try {
+      v = await Promise.race([api.availability(...(args[n] || [])).then(x => x, e => 'rejected:' + e.name),
+        new Promise(r => setTimeout(() => r('never settled'), 5000))]);
+    } catch (e) { v = 'threw:' + e.name; }
+    return {type: typeof api, availability: v, ms: Math.round(performance.now() - t0)};
+  };
+  const r = await Promise.all(names.map(one));
+  return Object.fromEntries(names.map((n, i) => [n, r[i]]));
+}"""
+
+# Clearcote webgl-performance-caveat-vs-renderer and webgl-getparameter-gpu-roundtrip:
+# a software rasteriser refuses the caveat context; a spoof answered from memory
+# runs getParameter far faster than a GPU-process round trip.
+PROBES["webgl_extra"] = r"""async () => {
+  const caveat = kind => { const gl = document.createElement('canvas').getContext(kind, {failIfMajorPerformanceCaveat: true});
+    const ok = !!gl; if (gl) { const l = gl.getExtension('WEBGL_lose_context'); if (l) l.loseContext(); } return ok; };
+  const out = {failIfMajorPerformanceCaveat: {webgl: caveat('webgl'), webgl2: caveat('webgl2')}};
+  for (const kind of ['webgl', 'webgl2']) {
+    const gl = document.createElement('canvas').getContext(kind);
+    if (!gl) { out[kind] = null; continue; }
+    const ext = gl.getSupportedExtensions() || [];
+    const ri = gl.getExtension('WEBGL_debug_renderer_info');
+    const rate = p => { const r = []; for (let k = 0; k < 7; k++) { let n = 0; const t = performance.now();
+      while (performance.now() - t < 5) { gl.getParameter(p); n++; } r.push(n / 5); } return r.sort((a, b) => a - b)[3]; };
+    out[kind] = {pixelLocalStorage: ext.includes('WEBGL_shader_pixel_local_storage'), extensionCount: ext.length,
+      callsPerMs: {UNMASKED_RENDERER_WEBGL: ri ? rate(ri.UNMASKED_RENDERER_WEBGL) : null, RENDERER: rate(gl.RENDERER),
+        RED_BITS: rate(gl.RED_BITS), DEPTH_BITS: rate(gl.DEPTH_BITS), SAMPLES: rate(gl.SAMPLES),
+        ALIASED_LINE_WIDTH_RANGE: rate(gl.ALIASED_LINE_WIDTH_RANGE), MAX_TEXTURE_SIZE: rate(gl.MAX_TEXTURE_SIZE)}};
+    const l = gl.getExtension('WEBGL_lose_context'); if (l) l.loseContext();
+  }
+  return out;
+}"""
+
+PROBES["gpc"] = r"""async () => {
+  const echo = await (await fetch('/echo', {cache: 'no-store'})).json();
+  return {inNavigator: 'globalPrivacyControl' in navigator, inPrototype: 'globalPrivacyControl' in Navigator.prototype,
+    value: navigator.globalPrivacyControl ?? null, fetchSecGpc: echo['sec-gpc'] ?? null,
+    navigationSecGpc: window.__probe.nav['sec-gpc'] ?? null};
+}"""
+
+# Whether the realtime context's clock runs at wall-clock speed: a fake audio sink
+# on a timer can drift from performance.now().
+PROBES["audio_clock"] = r"""async () => {
+  const ac = new AudioContext();
+  await Promise.race([ac.resume(), new Promise(r => setTimeout(r, 2000))]);
+  const t0 = performance.now();
+  while (ac.currentTime === 0 && performance.now() - t0 < 3000) await new Promise(r => setTimeout(r, 10));
+  const a0 = ac.currentTime, p0 = performance.now();
+  await new Promise(r => setTimeout(r, 3000));
+  const a1 = ac.currentTime, p1 = performance.now();
+  const ts = ac.getOutputTimestamp ? ac.getOutputTimestamp() : {};
+  const out = {state: ac.state, sampleRate: ac.sampleRate, baseLatency: ac.baseLatency, outputLatency: ac.outputLatency,
+    startDelayMs: Math.round(p0 - t0), audioSeconds: a1 - a0, wallSeconds: (p1 - p0) / 1000,
+    ratio: (a1 - a0) / ((p1 - p0) / 1000),
+    outputTimestampLagMs: ts.performanceTime ? +(p1 - ts.performanceTime).toFixed(2) : null};
+  await ac.close();
+  return out;
+}"""
+
+# C1 (botstop, 2026-11-10): with a Runtime session attached Blink takes the
+# location of an error in eval'd code from the captured stack, whose URL is ''.
+# run() evaluates it again with Runtime enabled.
+PROBES["onerror"] = r"""async () => {
+  const A = location.origin;
+  const norm = s => typeof s === 'string' ? s.split(A).join('A') : s ?? null;
+  const once = trigger => new Promise(res => {
+    const prev = window.onerror; let ev = null, done = false;
+    const h = e => { ev = {message: e.message, filename: norm(e.filename), lineno: e.lineno, colno: e.colno,
+      error: e.error ? e.error.name : null}; };
+    const finish = v => { if (done) return; done = true; window.onerror = prev; removeEventListener('error', h); res(v); };
+    addEventListener('error', h);
+    window.onerror = (m, src, line, col, err) => {
+      setTimeout(() => finish({sourceEmpty: src === '', onerror: {message: m, source: norm(src), lineno: line, colno: col,
+        error: err ? err.name : null}, event: ev}), 0);
+      return true;
+    };
+    trigger();
+    setTimeout(() => finish({timeout: true, event: ev}), 3000);
+  });
+  // A DOM-inserted inline script compiles with no URL (DevTools shows it as VMnn);
+  // the page's own parser-inserted script carries the document URL.
+  const s = document.createElement('script');
+  s.textContent = 'window.__cuttleCb = function () { throw new Error("cb"); };';
+  document.body.appendChild(s); s.remove();
+  const out = {
+    eval: await once(() => setTimeout(() => eval('__cuttle_probe_eval__'), 0)),
+    newFunction: await once(() => setTimeout(() => new Function('__cuttle_probe_fn__')(), 0)),
+    timeoutString: await once(() => setTimeout('__cuttle_probe_str__', 0)),
+    timeoutDomScriptCallback: await once(() => setTimeout(window.__cuttleCb, 0)),
+    timeoutPageScriptCallback: await once(() => setTimeout(window.__probe.thrower, 0)),
+  };
+  delete window.__cuttleCb;
+  return out;
+}"""
+
+# Repeated reads of one drawing: per read, the index of the first read that
+# produced the same hash, so [0,1,1,1] is "first read differs" and [0,0,0,0] stable.
+PROBES["canvas_stability"] = r"""async () => {
+  const h = d => { let v = 0x811c9dc5; for (let i = 0; i < d.length; i++) { v ^= typeof d === 'string' ? d.charCodeAt(i) : d[i]; v = Math.imul(v, 16777619) >>> 0; } return v.toString(16); };
+  const draw = (c, opts, text) => { c.width = 220; c.height = 60; const x = c.getContext('2d', opts); x.fillStyle = '#f60'; x.fillRect(10, 10, 100, 30);
+    if (text) { x.textBaseline = 'top'; x.font = '18px Arial'; x.fillStyle = '#069'; x.fillText('Cwm fjordbank glyphs vext quiz', 4, 20); }
+    x.strokeStyle = 'rgba(102,204,0,0.7)'; x.beginPath(); x.arc(170, 30, 20, 0, Math.PI * 2); x.stroke(); return x; };
+  const N = 10;
+  const pattern = a => ({distinct: new Set(a).size, seq: a.map(v => a.indexOf(v))});
+  const series = (opts, text) => {
+    const c = document.createElement('canvas'), x = draw(c, opts, text);
+    return {sameImageData: pattern(Array.from({length: N}, () => h(x.getImageData(0, 0, 220, 60).data))),
+      sameDataURL: pattern(Array.from({length: N}, () => h(c.toDataURL()))),
+      freshImageData: pattern(Array.from({length: N}, () => { const c2 = document.createElement('canvas'); return h(draw(c2, opts, text).getImageData(0, 0, 220, 60).data); })),
+      freshDataURL: pattern(Array.from({length: N}, () => { const c2 = document.createElement('canvas'); draw(c2, opts, text); return h(c2.toDataURL()); }))};
+  };
+  return {text: series(undefined, true), shapes: series(undefined, false),
+    textWillReadFrequently: series({willReadFrequently: true}, true)};
+}"""
+
+PROBES["webrtc_loopback"] = r"""async () => {
+  const cls = a => !a ? a ?? null : a.endsWith('.local') ? 'mdns' : /^(203\.0\.113|198\.51\.100|192\.0\.2)\./.test(a) ? a
+    : a.includes(':') ? 'ipv6' : /^127\./.test(a) ? 'loopback' : 'ipv4';
+  const a = new RTCPeerConnection({iceServers: []}), b = new RTCPeerConnection({iceServers: []});
+  const types = {a: [], b: []};
+  a.onicecandidate = e => { if (e.candidate && e.candidate.candidate) { types.a.push(e.candidate.type); b.addIceCandidate(e.candidate).catch(() => {}); } };
+  b.onicecandidate = e => { if (e.candidate && e.candidate.candidate) { types.b.push(e.candidate.type); a.addIceCandidate(e.candidate).catch(() => {}); } };
+  const dc = a.createDataChannel('x');
+  const opened = new Promise(r => { dc.onopen = () => r(true); });
+  const t0 = performance.now();
+  await a.setLocalDescription(await a.createOffer()); await b.setRemoteDescription(a.localDescription);
+  await b.setLocalDescription(await b.createAnswer()); await a.setRemoteDescription(b.localDescription);
+  const connected = await Promise.race([opened, new Promise(r => setTimeout(() => r(false), 8000))]);
+  const ms = Math.round(performance.now() - t0);
+  let pair = null;
+  const stats = await a.getStats();
+  stats.forEach(s => { if (s.type === 'candidate-pair' && s.state === 'succeeded' && !pair) {
+    const l = stats.get(s.localCandidateId), r = stats.get(s.remoteCandidateId);
+    pair = {local: l ? [l.candidateType, l.protocol, cls(l.address)] : null, remote: r ? [r.candidateType, r.protocol, cls(r.address)] : null}; } });
+  const out = {connected, ms, connectionState: a.connectionState, iceConnectionState: a.iceConnectionState,
+    candidateTypes: {a: [...new Set(types.a)].sort(), b: [...new Set(types.b)].sort()}, pair};
+  a.close(); b.close();
+  return out;
+}"""
+
+# Read after the client-hints navigations (see _client_hints): what JS reports for
+# the values the request headers carry.
+CLIENT_HINTS_JS = r"""async () => {
+  await fetch('/ch/fetch', {cache: 'no-store'});
+  const c = navigator.connection;
+  const u = navigator.userAgentData;
+  return {dpr: devicePixelRatio, deviceMemory: navigator.deviceMemory ?? null, innerWidth,
+    connection: c ? {rtt: c.rtt, downlink: c.downlink, effectiveType: c.effectiveType, saveData: c.saveData} : null,
+    highEntropy: u ? await u.getHighEntropyValues(['platformVersion', 'fullVersionList']) : null};
+}"""
+
+ACCEPT_CH = ("Sec-CH-UA-Full-Version-List, Sec-CH-UA-Platform-Version, Device-Memory, Sec-CH-Device-Memory, "
+             "DPR, Sec-CH-DPR, Viewport-Width, Sec-CH-Viewport-Width, RTT, Downlink, ECT")
+_CH_HEADERS = ("dpr", "device-memory", "viewport-width", "width", "rtt", "downlink", "ect", "save-data")
+
+# A zone that is neither UTC (the container's) nor a likely host zone.
+PERSONA_TIMEZONE = "America/New_York"
+
 
 # Evaluated on deviceandbrowserinfo.com/are_you_a_bot once it has rendered: the
 # page's own main-thread and worker values behind hasInconsistentWorkerValues.
@@ -484,11 +747,16 @@ _KEEP_HEADERS = ("user-agent", "referer", "origin", "accept-language")
 
 
 class _Server:
-    """Origins A and B on 127.0.0.1, a STUN packet counter and an <a ping> counter."""
+    """Origins A and B on 127.0.0.1, a STUN packet counter and an <a ping> counter.
+
+    Origin C is the client-hints origin: its Accept-CH persists for the origin, so
+    it must not be A, whose uach_headers numbers would then move.
+    """
 
     def __enter__(self) -> "_Server":
         self.udp_packets = 0
         self.pings = 0
+        self.ch_log: list[tuple[str, dict]] = []
         self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.udp.bind(("0.0.0.0", 0))
         self.udp.settimeout(0.5)
@@ -500,10 +768,12 @@ class _Server:
             def log_message(self, *a) -> None:
                 pass
 
-            def _send(self, body: str, ctype: str) -> None:
+            def _send(self, body: str, ctype: str, extra: dict | None = None) -> None:
                 data = body.encode()
                 self.send_response(200)
                 self.send_header("Content-Type", ctype)
+                for k, v in (extra or {}).items():
+                    self.send_header(k, v)
                 self.send_header("Access-Control-Allow-Origin", "*")
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Content-Length", str(len(data)))
@@ -519,7 +789,16 @@ class _Server:
                 hdrs = {k.lower(): v for k, v in self.headers.items()
                         if k.lower().startswith("sec-") or k.lower() in _KEEP_HEADERS}
                 path = self.path.split("?")[0]
-                if path == "/echo":
+                if path.startswith("/ch"):
+                    srv.ch_log.append((self.path, dict(sorted(
+                        (k.lower(), v) for k, v in self.headers.items()
+                        if k.lower().startswith("sec-ch-") or k.lower() in _CH_HEADERS))))
+                    if path == "/ch":
+                        self._send('<!doctype html><title>ch</title><body><img src="/ch/img"></body>',
+                                   "text/html", {"Accept-CH": ACCEPT_CH})
+                    else:
+                        self._send("", "text/plain")
+                elif path == "/echo":
                     self._send(json.dumps(hdrs), "application/json")
                 elif path == "/udp":
                     self._send(json.dumps({"packets": srv.udp_packets, "pings": srv.pings}), "application/json")
@@ -531,10 +810,11 @@ class _Server:
                     cfg = json.dumps({"b": srv.origin_b, "nav": hdrs,
                                       "udpHost": srv.udp_host, "udpPort": srv.udp.getsockname()[1]})
                     self._send(f"<!doctype html><title>probe</title><body><script>window.__probe = {cfg};"
+                               "\nwindow.__probe.thrower = function () { throw new Error('page'); };"
                                "</script></body>", "text/html")
 
-        self.http = [ThreadingHTTPServer(("127.0.0.1", 0), H) for _ in range(2)]
-        self.origin_a, self.origin_b = (f"http://127.0.0.1:{s.server_address[1]}" for s in self.http)
+        self.http = [ThreadingHTTPServer(("127.0.0.1", 0), H) for _ in range(3)]
+        self.origin_a, self.origin_b, self.origin_c = (f"http://127.0.0.1:{s.server_address[1]}" for s in self.http)
         self.threads = [threading.Thread(target=s.serve_forever, daemon=True) for s in self.http]
         self.threads.append(threading.Thread(target=self._count_udp, daemon=True))
         for t in self.threads:
@@ -586,29 +866,114 @@ def _eval(conn, name: str, src: str):
     return json.loads(raw)
 
 
-def run(conn, names: list[str] | None = None) -> dict:
-    """Every probe, then the cdp probe again driver-shaped (Runtime enabled).
+def _goto(conn, url: str, ready: str = "true") -> None:
+    conn.cmd("Page.navigate", {"url": url})
+    for _ in range(40):
+        try:
+            if conn.eval(f"document.readyState === 'complete' && location.href === {json.dumps(url)}"
+                         f" && ({ready})", True) is True:
+                return
+        except Exception:
+            pass
+        time.sleep(0.25)
 
-    `names` runs only those probes and skips the driver-shaped repeat.
+
+def _with_runtime(conn, name: str):
+    """The probe again with a Runtime session attached, as every driver has one."""
+    conn.cmd("Runtime.enable", {})
+    try:
+        return _eval(conn, name, PROBES[name])
+    finally:
+        conn.cmd("Runtime.disable", {})
+
+
+def _with_override(conn, method: str, on: dict, off: dict, name: str):
+    """The probe under a CDP emulation override, the way a driver would pin it."""
+    r = conn.cmd(method, on)
+    if "error" in r:
+        return {"error": f"{method}: {r['error'].get('message')}"}
+    try:
+        return _eval(conn, name, PROBES[name])
+    finally:
+        conn.cmd(method, off)
+
+
+def _pointer(conn, srv) -> dict:
+    """PointerEvent pressure for CDP-injected presses (pointer-pressure-on-press).
+
+    CDP's `force` defaults to 0, a hardware mouse reports 0.5 with a button down,
+    and Playwright sends force 0.5; each case is a separate list of events.
+    """
+    conn.eval("window.__pe = []; for (const t of ['pointerdown', 'pointermove', 'pointerup'])"
+              " addEventListener(t, e => __pe.push([e.type, e.pointerType, e.buttons, e.pressure]), true); 1", False)
+
+    def mouse(kind: str, x: int, y: int, buttons: int, force: float | None) -> None:
+        p = {"type": kind, "x": x, "y": y, "buttons": buttons,
+             "button": "left" if kind != "mouseMoved" else "none",
+             "clickCount": 1 if kind != "mouseMoved" else 0}
+        if force is not None:
+            p["force"] = force if buttons else 0
+        conn.cmd("Input.dispatchMouseEvent", p)
+
+    out = {}
+    for name, force in (("click", None), ("clickForce05", 0.5), ("drag", None), ("dragForce05", 0.5)):
+        conn.eval("__pe.length = 0", False)
+        mouse("mouseMoved", 40, 40, 0, force)
+        mouse("mousePressed", 40, 40, 1, force)
+        if name.startswith("drag"):
+            for i in range(1, 4):
+                mouse("mouseMoved", 40 + 15 * i, 40 + 8 * i, 1, force)
+        mouse("mouseReleased", 40 + (45 if name.startswith("drag") else 0),
+              40 + (24 if name.startswith("drag") else 0), 0, force)
+        out[name] = json.loads(conn.eval("JSON.stringify(__pe)", False) or "[]")
+    conn.eval("delete window.__pe", False)
+    return out
+
+
+def _client_hints(conn, srv) -> dict:
+    """Clearcote client-hints-wire-vs-js: what the request headers carry after
+    Accept-CH, for the follow-up navigation and its subresources, next to what JS
+    reports. Navigates away from origin A, so it runs last."""
+    srv.ch_log.clear()
+    _goto(conn, srv.origin_c + "/ch?first")
+    _goto(conn, srv.origin_c + "/ch?second")
+    js = _eval(conn, "client_hints", CLIENT_HINTS_JS)
+    time.sleep(0.5)
+    log = {path: hdrs for path, hdrs in srv.ch_log}
+    return {"acceptCH": ACCEPT_CH, "firstNavigation": log.get("/ch?first"),
+            "navigation": log.get("/ch?second"), "img": log.get("/ch/img"),
+            "fetch": log.get("/ch/fetch"), "js": js}
+
+
+# CDP-driven probes, after every PROBES entry and in this order. Keyed into the
+# same result dict, and selectable through run()'s `names` like a probe.
+ACTIONS = {
+    "cdp_runtime_enabled": lambda c, s: _with_runtime(c, "cdp"),
+    "onerror_runtime_enabled": lambda c, s: _with_runtime(c, "onerror"),
+    "pointer": _pointer,
+    "last_modified_tz_override": lambda c, s: _with_override(
+        c, "Emulation.setTimezoneOverride", {"timezoneId": PERSONA_TIMEZONE}, {"timezoneId": ""}, "last_modified"),
+    "locale_override": lambda c, s: _with_override(
+        c, "Emulation.setLocaleOverride", {"locale": "de-DE"}, {}, "locale"),
+    "client_hints": _client_hints,
+}
+
+
+def run(conn, names: list[str] | None = None) -> dict:
+    """Every probe, then the CDP-driven ACTIONS.
+
+    `names` runs only the probes and actions it lists.
     """
     out: dict = {}
     with _Server() as srv:
-        conn.cmd("Page.navigate", {"url": srv.origin_a + "/probe/page?q=1"})
-        for _ in range(40):
-            try:
-                if conn.eval("document.readyState === 'complete' && !!window.__probe", True) is True:
-                    break
-            except Exception:
-                pass
-            time.sleep(0.25)
+        _goto(conn, srv.origin_a + "/probe/page?q=1", "!!window.__probe")
         for name, src in PROBES.items():
             if names is None or name in names:
                 out[name] = _eval(conn, name, src)
-        if names is not None:
-            return out
-        conn.cmd("Runtime.enable", {})
-        try:
-            out["cdp_runtime_enabled"] = _eval(conn, "cdp", PROBES["cdp"])
-        finally:
-            conn.cmd("Runtime.disable", {})
+        for name, fn in ACTIONS.items():
+            if names is None or name in names:
+                try:
+                    out[name] = fn(conn, srv)
+                except Exception as e:
+                    out[name] = {"error": f"{type(e).__name__}: {e}"}
     return out

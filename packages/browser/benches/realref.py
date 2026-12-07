@@ -122,7 +122,10 @@ def main() -> int:
     if not targets:
         sys.exit("real Chrome never exposed a CDP target")
     c = Conn(next(t for t in targets if t["type"] == "page")["webSocketDebuggerUrl"])
-    metrics: dict = {"persona": "real", "binary": Path(chrome).name}
+    # The exact build, on both OSes: chrome.exe has no --version.
+    version = json.load(urllib.request.urlopen(f"http://127.0.0.1:{PORT}/json/version", timeout=5))
+    metrics: dict = {"persona": "real", "binary": Path(chrome).name,
+                     "binary_version": version.get("Browser", "")}
 
     # Secure context: several of these are gated on it.
     c.cmd("Page.navigate", {"url": f"http://127.0.0.1:{PORT}/json/version"})
