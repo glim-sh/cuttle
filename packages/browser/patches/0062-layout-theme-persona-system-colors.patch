@@ -1,6 +1,6 @@
 # cuttle stealth-chromium patch #62 - persona CSS system colours and fonts.
 #
-# Source: chromium 154.0.8037.57
+# Source: chromium 158.0.8127.107 (ungoogled-chromium applied)
 #   third_party/blink/renderer/core/layout/layout_theme.cc
 #   third_party/blink/renderer/core/layout/layout_theme_font_provider_default.cc
 #
@@ -14,11 +14,12 @@
 # CuttlePersonaSystemColor(); every one was measured on real Chrome 154, light
 # and dark on the Mac, light on Windows 11.
 #
-# Both switch sites in layout_theme.cc still exist on 154. The live one in
-# production is SystemColorFromColorProvider(): every renderer gets a colour
-# provider, and DefaultSystemColor() is reached only in web tests or for
-# keywords the provider does not carry (SelectedItem among them). The override
-# sits in SystemColor(), ahead of both, so it needs no second copy.
+# Both switch sites in layout_theme.cc still exist on 158, where every system
+# colour entry point takes one ColorThemeInfo. The live one in production is
+# SystemColorFromColorProvider(): every renderer gets a colour provider, and
+# DefaultSystemColor() is reached only in web tests or for keywords the
+# provider does not carry (SelectedItem among them). The override sits in
+# SystemColor(), ahead of both, so it needs no second copy.
 #
 # The Windows persona's menu, small-caption and status-bar system fonts are
 # Segoe UI 12px, from the OS, where the Linux build answers Arial 16px. The Mac
@@ -26,20 +27,18 @@
 diff --git a/third_party/blink/renderer/core/layout/layout_theme.cc b/third_party/blink/renderer/core/layout/layout_theme.cc
 --- a/third_party/blink/renderer/core/layout/layout_theme.cc
 +++ b/third_party/blink/renderer/core/layout/layout_theme.cc
-@@ -21,7 +21,12 @@
+@@ -21,7 +21,10 @@
  
  #include "third_party/blink/renderer/core/layout/layout_theme.h"
  
 +#include <optional>
-+#include <string>
 +
-+#include "base/command_line.h"
  #include "build/build_config.h"
-+#include "chrome/common/cuttle_fingerprint_switches.h"
++#include "third_party/blink/common/cuttle_seed.h"
  #include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
  #include "third_party/blink/public/resources/grit/blink_resources.h"
  #include "third_party/blink/public/strings/grit/blink_strings.h"
-@@ -163,6 +168,98 @@
+@@ -174,6 +177,80 @@
           RuntimeEnabledFeatures::CSSAccentColorKeywordEnabled();
  }
  
@@ -67,36 +66,18 @@ diff --git a/third_party/blink/renderer/core/layout/layout_theme.cc b/third_part
 +//
 +// Only over the stock palette: every forced-colors palette maps ActiveText to
 +// its own Hotlight, never to the stock red, so those keep Chromium's values.
-+enum class CuttlePersona { kNone, kWindows, kMacOS };
-+
-+CuttlePersona CurrentCuttlePersona() {
-+  static const CuttlePersona kPersona = [] {
-+    const std::string platform =
-+        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
-+            cuttle::switches::kFingerprintPlatform);
-+    if (platform == "windows") {
-+      return CuttlePersona::kWindows;
-+    }
-+    if (platform == "macos") {
-+      return CuttlePersona::kMacOS;
-+    }
-+    return CuttlePersona::kNone;
-+  }();
-+  return kPersona;
-+}
-+
 +std::optional<Color> CuttlePersonaSystemColor(
 +    CSSValueID css_value_id,
-+    mojom::blink::ColorScheme color_scheme,
-+    const ui::ColorProvider* color_provider) {
-+  const CuttlePersona persona = CurrentCuttlePersona();
-+  if (persona == CuttlePersona::kNone ||
-+      color_provider->GetColor(ui::kColorCssSystemActiveText) !=
++    const ColorThemeInfo& theme_info) {
++  const cuttle::seed::Persona persona = cuttle::seed::GetPersona();
++  if ((persona != cuttle::seed::Persona::kWindows &&
++       persona != cuttle::seed::Persona::kMacOS) ||
++      theme_info.color_provider->GetColor(ui::kColorCssSystemActiveText) !=
 +          SK_ColorRED) {
 +    return std::nullopt;
 +  }
-+  const bool dark = color_scheme == mojom::blink::ColorScheme::kDark;
-+  if (persona == CuttlePersona::kWindows) {
++  const bool dark = theme_info.color_scheme == mojom::blink::ColorScheme::kDark;
++  if (persona == cuttle::seed::Persona::kWindows) {
 +    if (css_value_id == CSSValueID::kHighlight) {
 +      return Color::FromRGBA32(dark ? 0xFF1967D2 : 0xFF0078D4);
 +    }
@@ -138,30 +119,29 @@ diff --git a/third_party/blink/renderer/core/layout/layout_theme.cc b/third_part
  }  // namespace
  
  LayoutTheme& LayoutTheme::GetTheme() {
-@@ -616,6 +713,10 @@
-                                const ui::ColorProvider* color_provider,
-                                bool can_expose_accent_color) const {
-   if (color_provider && !WebTestSupport::IsRunningWebTest()) {
-+    if (std::optional<Color> persona_color = CuttlePersonaSystemColor(
-+            css_value_id, color_scheme, color_provider)) {
+@@ -633,6 +710,10 @@
+ Color LayoutTheme::SystemColor(CSSValueID css_value_id,
+                                const ColorThemeInfo& theme_info) const {
+   if (theme_info.color_provider && !WebTestSupport::IsRunningWebTest()) {
++    if (std::optional<Color> persona_color =
++            CuttlePersonaSystemColor(css_value_id, theme_info)) {
 +      return *persona_color;
 +    }
-     return SystemColorFromColorProvider(
-         css_value_id, color_scheme, color_provider, can_expose_accent_color);
+     return SystemColorFromColorProvider(css_value_id, theme_info);
    }
+   return DefaultSystemColor(css_value_id, theme_info);
 diff --git a/third_party/blink/renderer/core/layout/layout_theme_font_provider_default.cc b/third_party/blink/renderer/core/layout/layout_theme_font_provider_default.cc
 --- a/third_party/blink/renderer/core/layout/layout_theme_font_provider_default.cc
 +++ b/third_party/blink/renderer/core/layout/layout_theme_font_provider_default.cc
-@@ -25,6 +25,8 @@
+@@ -25,6 +25,7 @@
  
  #include "third_party/blink/renderer/core/layout/layout_theme_font_provider.h"
  
-+#include "base/command_line.h"
-+#include "chrome/common/cuttle_fingerprint_switches.h"
++#include "third_party/blink/common/cuttle_seed.h"
  #include "third_party/blink/renderer/core/css_value_keywords.h"
  #include "third_party/blink/renderer/platform/fonts/font_cache.h"
  #include "third_party/blink/renderer/platform/fonts/font_description.h"
-@@ -33,15 +35,41 @@
+@@ -33,15 +34,39 @@
  
  namespace blink {
  
@@ -173,12 +153,10 @@ diff --git a/third_party/blink/renderer/core/layout/layout_theme_font_provider_d
 +// on real Chrome 154 on Windows 11. The other keywords, and every keyword on a
 +// Mac, use DefaultGUIFont() at the default size, as this file already does.
 +bool CuttleIsWindowsNonClientFont(CSSValueID system_font_id) {
-+  static const bool kIsWindows =
-+      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
-+          cuttle::switches::kFingerprintPlatform) == "windows";
-+  return kIsWindows && (system_font_id == CSSValueID::kSmallCaption ||
-+                        system_font_id == CSSValueID::kMenu ||
-+                        system_font_id == CSSValueID::kStatusBar);
++  return cuttle::seed::GetPersona() == cuttle::seed::Persona::kWindows &&
++         (system_font_id == CSSValueID::kSmallCaption ||
++          system_font_id == CSSValueID::kMenu ||
++          system_font_id == CSSValueID::kStatusBar);
 +}
 +
 +}  // namespace

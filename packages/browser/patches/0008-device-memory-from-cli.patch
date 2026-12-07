@@ -1,29 +1,38 @@
-# clark-browser — Copyright 2026 Clark Labs Inc. — MIT
-# cuttle-stealth-chromium patch #08 — navigator.deviceMemory from
+# clark-browser - Copyright 2026 Clark Labs Inc. - MIT
+# cuttle-stealth-chromium patch #08 - device memory from
 # --fingerprint-device-memory (or seed-derived default).
 #
-# Source: chromium 148.0.7778.96
-#   third_party/blink/renderer/core/frame/navigator_device_memory.cc
-diff --git a/third_party/blink/renderer/core/frame/navigator_device_memory.cc b/third_party/blink/renderer/core/frame/navigator_device_memory.cc
-index 05fa33e456..0bd5c4788f 100644
---- a/third_party/blink/renderer/core/frame/navigator_device_memory.cc
-+++ b/third_party/blink/renderer/core/frame/navigator_device_memory.cc
-@@ -4,15 +4,12 @@
- 
- #include "third_party/blink/renderer/core/frame/navigator_device_memory.h"
- 
--#include "third_party/blink/public/common/device_memory/approximated_device_memory.h"
--#include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-shared.h"
--#include "third_party/blink/renderer/core/dom/document.h"
--#include "third_party/blink/renderer/core/frame/local_dom_window.h"
-+#include "chrome/common/cuttle_seed.h"
+# Source: chromium 158.0.8127.107 (ungoogled-chromium applied)
+#   third_party/blink/common/device_memory/approximated_device_memory.cc
+#
+# ApproximatedDeviceMemory::GetApproximatedDeviceMemory() is the single source
+# of navigator.deviceMemory, of the renderer's Device-Memory and
+# Sec-CH-Device-Memory hints on subresources, and of the browser's on
+# navigations; it lives in blink_common, which both processes link. Up to 156
+# the patch replaced navigator.deviceMemory alone, so the wire carried the
+# host's RAM bucket (32 on a large host) beside a persona's 16, a pair real
+# Chrome never sends. Both processes read the same switch and seed (patch #50),
+# so the three values always agree.
+diff --git a/third_party/blink/common/device_memory/approximated_device_memory.cc b/third_party/blink/common/device_memory/approximated_device_memory.cc
+--- a/third_party/blink/common/device_memory/approximated_device_memory.cc
++++ b/third_party/blink/common/device_memory/approximated_device_memory.cc
+@@ -8,6 +8,7 @@
+ #include "base/check_op.h"
+ #include "base/feature_list.h"
+ #include "base/system/sys_info.h"
++#include "third_party/blink/common/cuttle_seed.h"
+ #include "third_party/blink/public/common/features.h"
  
  namespace blink {
+@@ -27,7 +28,10 @@
  
- float NavigatorDeviceMemory::deviceMemory() const {
--  return ApproximatedDeviceMemory::GetApproximatedDeviceMemory();
+ // static
+ float ApproximatedDeviceMemory::GetApproximatedDeviceMemory() {
+-  return approximated_device_memory_gb_;
++  // cuttle-stealth #08: navigator.deviceMemory and both processes'
++  // Device-Memory hints read this, so the persona value replaces the host's
++  // RAM bucket here.
 +  return static_cast<float>(cuttle::seed::DeviceMemoryGB());
  }
  
- }  // namespace blink
-
+ // static

@@ -1,7 +1,7 @@
-# clark-browser — Copyright 2026 Clark Labs Inc. — MIT
-# cuttle-stealth-chromium patch #51 — navigator.connection profile values.
+# clark-browser - Copyright 2026 Clark Labs Inc. - MIT
+# cuttle-stealth-chromium patch #51 - navigator.connection profile values.
 #
-# Source: chromium 154.0.8037.57
+# Source: chromium 158.0.8127.107 (ungoogled-chromium applied)
 #   third_party/blink/renderer/modules/netinfo/network_information.cc
 #
 # Network Information is explicitly fingerprintable: rtt, downlink, and
@@ -12,6 +12,7 @@
 # downlink still go through NetworkStateNotifier::RoundRtt()/RoundMbps(), so
 # they carry stock Chrome's 50ms / 50kbps granularity, caps and per-host noise:
 # a raw rtt=62 or downlink=13.9 is a value no stock Chrome can report.
+# The RTT, Downlink and ECT client hints carry the same profile (patch #73).
 diff --git a/third_party/blink/renderer/modules/netinfo/network_information.cc b/third_party/blink/renderer/modules/netinfo/network_information.cc
 --- a/third_party/blink/renderer/modules/netinfo/network_information.cc
 +++ b/third_party/blink/renderer/modules/netinfo/network_information.cc

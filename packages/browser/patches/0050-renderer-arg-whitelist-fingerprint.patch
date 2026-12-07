@@ -6,12 +6,14 @@
 # Without this whitelist entry, browser-level --fingerprint-* CLI flags
 # never reach the renderer, where every patch reads them.
 #
-# A bare or empty --fingerprint means "pick a seed". The browser draws it once
-# (cuttle::seed) and passes the value on, so an out-of-process iframe or a
-# worker gets the same device memory, network profile, GPU and noise identity
-# as the page, instead of each renderer drawing its own.
+# Without a --fingerprint value (absent, bare or empty) the browser draws a
+# seed once (cuttle::seed) and passes it on in cuttle::seed::kBrowserSeedSwitch,
+# so an out-of-process iframe or a worker gets the same device memory, network
+# profile, GPU and noise identity as the page, instead of each renderer drawing
+# its own. --fingerprint itself reaches the renderer as launched, because
+# several patches gate on whether it is present.
 #
-# Source: chromium 154.0.8037.57
+# Source: chromium 158.0.8127.107 (ungoogled-chromium applied)
 #   content/browser/renderer_host/render_process_host_impl.cc
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
 --- a/content/browser/renderer_host/render_process_host_impl.cc
@@ -25,7 +27,7 @@ diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content
  
  #include <algorithm>
  #include <atomic>
-@@ -3858,6 +3860,31 @@
+@@ -3904,6 +3906,31 @@
    // Propagate the following switches to the renderer command line (along
    // with any associated values) if present in the browser command line.
    static const char* const kSwitchNames[] = {
@@ -57,15 +59,15 @@ diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content
        switches::kDisableInProcessStackTraces,
        sandbox::policy::switches::kDisableLandlockSandbox,
        sandbox::policy::switches::kDisableSeccompFilterSandbox,
-@@ -4051,6 +4078,13 @@
+@@ -4099,6 +4126,13 @@
  #endif
    };
    renderer_cmd->CopySwitchesFrom(browser_cmd, kSwitchNames);
-+  // cuttle-stealth: a bare --fingerprint asks for a random seed. Draw it once,
-+  // here in the browser, so every renderer derives the same identity from it.
-+  if (browser_cmd.HasSwitch(cuttle::switches::kFingerprint) &&
-+      browser_cmd.GetSwitchValueASCII(cuttle::switches::kFingerprint).empty()) {
-+    renderer_cmd->AppendSwitchASCII(cuttle::switches::kFingerprint,
++  // cuttle-stealth: without a --fingerprint value each renderer would draw its
++  // own seed. Hand it the browser's draw in a switch of its own, so whether
++  // --fingerprint is present, which several patches test, stays as launched.
++  if (browser_cmd.GetSwitchValueASCII(cuttle::switches::kFingerprint).empty()) {
++    renderer_cmd->AppendSwitchASCII(cuttle::seed::kBrowserSeedSwitch,
 +                                    cuttle::seed::Get());
 +  }
  

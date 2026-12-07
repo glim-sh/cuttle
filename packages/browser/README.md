@@ -14,18 +14,19 @@ Full rationale and phase plan: `docs/plans/2607-23-self-hosted-chromium-build-pi
 
 ```
 patches/          forked from clark @ chromium-v148.0.7778.96-stealth5, since
-                  rebased onto 156 and owned here (clark is dormant at 148)
+                  rebased onto 158 and owned here (clark is dormant at 148)
   000-shared/     cuttle_fingerprint_switches.{h,cc}, cuttle_seed.{h,cc} (wired in by build-linux.sh)
-  00NN-*.patch    38 patches; applied with git apply (see "Patch-series contract")
+  00NN-*.patch    42 patches; applied with git apply (see "Patch-series contract")
 build/
   Dockerfile.linux  ubuntu:24.04 build image + pinned sccache
   build-linux.sh    runs in-container: sync, apply patches, gn gen, ninja, package
   run-build.sh      docker driver on the Hetzner host (persistent /work volume)
   regen-patch.sh    regenerate a patch from base + edited files, prove it round-trips
+  check-series.sh   apply the whole series to the clean files it touches (no build host)
 hetzner/
   cloud-init.yaml   installs docker, mounts the cache volume at /work
   provision.sh      hcloud: create volume + server (idempotent, warm-cache safe)
-  teardown.sh       hcloud: delete server, KEEP volume
+  teardown.sh       hcloud: power off, snapshot, protect the snapshot, delete server
 benches/
   detect.py         posture run: our binary vs the external detectors
   realref.py        the same measurements against REAL Chrome, for the baseline
@@ -43,7 +44,9 @@ versions.env        single source of version truth
 ## Build (on the Hetzner box)
 
 ```bash
-# 1. Restore the builder from the warm-cache snapshot (label purpose=cuttle-browser-build).
+# 1. Restore the builder from the warm-cache snapshot (label purpose=cuttle-browser-build)
+#    only once the series is final and passes build/check-series.sh locally (see
+#    "Patch-series contract"): the server bills by the hour from creation.
 #    The snapshot came from a ccx63's 960 GB root disk, so only ccx63 or larger fits.
 export HCLOUD_TOKEN=...                      # never stored in-repo
 hcloud server create --name cuttle-builder --type ccx63 --location nbg1 \
@@ -58,11 +61,11 @@ BROWSER_STAGE=build TARGET_CPU=x64   packages/browser/build/run-build.sh backgro
 BROWSER_STAGE=build TARGET_CPU=arm64 packages/browser/build/run-build.sh background   # macOS persona
 # artifacts + shas land in /work/dist/stealth-chromium-linux-<cpu>.tar.gz
 
-# 3. Keep the warm tree: power off, snapshot, then DELETE the server - Hetzner
-#    bills a powered-off server in full.
-hcloud server poweroff cuttle-builder
-hcloud server create-image cuttle-builder --type snapshot --label purpose=cuttle-browser-build
-hcloud server delete cuttle-builder
+# 3. As soon as the artifacts (and any gate run on the box) are off it, keep the
+#    warm tree and stop billing: power off, snapshot labelled with the Chromium
+#    version, protect the snapshot, then DELETE the server (Hetzner bills a
+#    powered-off server in full). Delete the previous snapshot once this one builds.
+packages/browser/hetzner/teardown.sh
 ```
 
 `prep` does every write to the shared tree (source sync, both patch series,
@@ -163,9 +166,10 @@ sccache --show-stats   # inside the build container, or wherever SCCACHE_DIR poi
 ### Version-bump sync gotchas
 
 A new tag can move depot_tools and DEPS under the recovery sync (Stage 2b), so
-expect the first sync of a bump to break. What broke on 154 -> 156, and why, is
-in [the knowledge finding](../../docs/knowledge/findings/chromium-bump-breaks-the-source-sync.md);
-`build-linux.sh` now handles the first two:
+expect the first sync of a bump to break. What broke on 154 -> 156 and
+156 -> 158, and why, is in
+[the knowledge finding](../../docs/knowledge/findings/chromium-bump-breaks-the-source-sync.md);
+`build-linux.sh` now handles all but the 429 recovery:
 
 - **An absolute `gclient_gn_args_file`** (ungoogled's depot_tools patch) is
   rejected by newer depot_tools; the rewrite is dropped and the relative name is
@@ -184,6 +188,25 @@ in [the knowledge finding](../../docs/knowledge/findings/chromium-bump-breaks-th
   git -C build/src/<dep> checkout -q --detach <sha>
   git -C build/src/<dep> fetch --depth=1 origin <sha>
   ```
+
+- **depot_tools changes how it runs gsutil.** 158 runs it with depot_tools' own
+  `sys.executable`, which lacks `gslib`, so every GCS dep failed. Stage 2b runs
+  the venv gsutil on its own shebang for every known shape and fails loudly on an
+  unknown one instead of reporting success.
+
+**Overlap the cold compile with the rebase.** A bump's first build is cold (new
+clang, new sources), and the ports take hours anyway. Once the new tree is
+synced and the ungoogled series applies, start a cache-warming build of the
+unpatched tree, then stop it whenever the ports land: `out/` and sccache keep
+what it compiled, and the real prep only recompiles what the series touches.
+
+```bash
+BROWSER_ALLOW_EMPTY_PATCHES=1 BROWSER_STAGE=prep packages/browser/build/run-build.sh foreground
+BROWSER_ALLOW_EMPTY_PATCHES=1 BROWSER_STAGE=build TARGET_CPU=x64 packages/browser/build/run-build.sh background
+```
+
+A warm build stops after ninja: it is neither smoked nor packaged, and it leaves
+the artifacts already in `BROWSER_OUT_DIR` alone.
 
 ## Validate
 
@@ -343,10 +366,17 @@ perturbs those pixels, and a detector comparing against a known-good render can
 see it. Real Chrome reports no lies. Patch 0055 keys that noise on the seed, so
 repeated reads and relaunches of one seed agree, toDataURL/toBlob/convertToBlob
 match, and a cleared canvas stays exact: the per-call re-roll it replaces was a
-draw-twice-and-compare tell of its own. On the macOS persona it also
-unpremultiplies accelerated readbacks on the CPU, as real Mac Chrome does, so a
-canvas's first getImageData or toDataURL matches the reads after its fallback to
-CPU raster. Real Windows Chrome rounds them apart, and so does that persona.
+draw-twice-and-compare tell of its own. Real Chrome on both platforms reads a
+canvas's first getImageData (and any toDataURL) before its fallback to CPU
+raster through the GPU, whose unpremultiply rounds a few .5 ties apart from the
+CPU's: Ganesh on Windows, and on Mac Graphite's float32 shader for reads of
+64x64 pixels or more. The Windows persona keeps the container's Ganesh path; on
+the macOS persona 0055 reproduces Graphite's conversion byte for byte.
+The noise is keyed on, and picks its pixels by, only alpha and the colour of
+fully opaque pixels - bytes that rounding cannot move - so on both personas the
+first read differs from the rest by the rounding alone (a few translucent bytes, each off
+by 1), not by a second noise pattern. A channel near 255 is pushed down, never
+wrapped to near black.
 
 `--fingerprinting-canvas-measuretext-noise` is off. It scales every width by a
 tiny per-seed factor, which knocks it off the 1/4096 grid real widths land on
@@ -481,12 +511,16 @@ now spoofs that surface, keyed on the persona's `--fingerprint-gpu-renderer`:
 - **0060** makes WebGPU's `requestAdapter` resolve null for a CPU adapter under
   a persona (as real Chrome does with no usable GPU, and including
   `forceFallbackAdapter`), and reports `bgra8unorm` as the preferred canvas
-  format - the Linux build's `rgba8unorm` is a tell even with no adapter.
+  format - the Linux build's `rgba8unorm` is a tell even with no adapter -
+  except under the Linux persona, which keeps `rgba8unorm` as real Linux Chrome
+  does.
 
 It is still a table over a different implementation, with known edges. 0059
 deceives only the known shapes: a detector compiling its own shader sees the
 SPIR-V notes. `getInternalformatParameter(SAMPLES)` is not spoofed.
-`KHR_parallel_shader_compile` and `WEBGL_blend_func_extended` are missing. A cap
+On the macOS persona SwiftShader cannot back `WEBGL_compressed_texture_pvrtc` or
+`WEBGL_render_shared_exponent`, so both stay absent (the 156 build also lacked
+the ASTC and ETC formats). A cap
 above what SwiftShader supports is reported but can still fail a real
 allocation near the limit. `smoke.py` asserts the caps, precision, extension
 agreement, dialect and WebGPU surface per persona, and the `webgl_caps`,
@@ -529,7 +563,11 @@ warm cache volume keeps a rebuild to minutes.
    Triage needs no full prep: build a sparse tree of only the files the series
    touches (the new tag's content, `v8/` and `third_party/webrtc/` at their
    DEPS-pinned revisions, with the ungoogled series applied) and `git apply` our
-   series in order. On 156, 30 of 37 applied; `0007`, `0026`, `0055`, `0057`,
+   series in order. On 158, 29 of 38 applied: `0001` (vendor moved to
+   `NavigatorID`), `0005`, `0007`, `0055`, `0057` and `0064` drifted, `0056`
+   followed V8's inspector rewrite, `0062` the `ColorThemeInfo` signature, and
+   `0068` was retired because ungoogled 158 removes the same caller. On 156, 30
+   of 37 applied; `0007`, `0026`, `0055`, `0057`,
    `0061`, `0063` and `0067` needed ports. The notable upstream changes: `0055`
    now calls the 2-arg `ShuffleSubchannelColorData` and passes
    `ReadbackImagePixels` its new `source_size` argument; `0061` follows the
@@ -537,8 +575,8 @@ warm cache volume keeps a rebuild to minutes.
    sinks at stock sizing, as real 156 does. A clean apply still says nothing
    about ungoogled's own series: on 156 it dropped
    `managed_profile_creation_controller.cc` from the build while a new test-only
-   caller stayed, and only the final `chrome` link failed. `0068` drops that
-   caller.
+   caller stayed, and only the final `chrome` link failed. `0068` dropped
+   that caller on 156 only; ungoogled 158 removes it itself.
 
 3. **Build both targets** (see Build above). x64 is gated on the build host by
    `validate/smoke.py` before it is packaged; arm64 cannot be executed there at
@@ -611,26 +649,43 @@ warm cache volume keeps a rebuild to minutes.
      renderer is spoofed), both of which a real headless Mac fails.
      **Only `abrahamjuliot.github.io` is the real thing** - upstream's README
      flags the `creepjs.org` / `creepjs.com` style domains as malicious mirrors.
-   - [deviceandbrowserinfo.com/are_you_a_bot](https://deviceandbrowserinfo.com/are_you_a_bot)
-     - the only public page that names CDP. Returns JSON with
-     `isAutomatedWithCDP`, `isAutomatedWithCDPInWebWorker`, `isWebGLInconsistent`
-     and `isHeadlessChrome`; the
+   - [deviceandbrowserinfo.com/are_you_a_bot](https://deviceandbrowserinfo.com/are_you_a_bot) -
+     names CDP directly. Returns JSON with `isAutomatedWithCDP`,
+     `isAutomatedWithCDPInWebWorker`, `isWebGLInconsistent` and
+     `isHeadlessChrome`; the
      [interactions variant](https://deviceandbrowserinfo.com/are_you_a_bot_interactions)
      adds `hasCDPMouseLeak`. That last one is live against real Chromium and is
-     the one that matters here, because cuttle dispatches input over raw CDP.
+     the one that matters here, because cuttle dispatches input over raw CDP. The
+     page scores nothing until its login form is submitted, so `detect.py` clicks
+     into the fields, types the login and submits it with production-shaped
+     input: through the daemon's humanizer when one is in the path, otherwise the
+     humanizer's output sent by the harness itself (its cursor path minus tremor
+     and overshoot, a press off the field's centre drawn as the humanizer draws
+     it, and its keystroke timing). Then it reads `#jsonResult`. The response
+     carries only the verdict, so it also applies the page's own rule locally - a
+     leak is any of the first six mouse events with `screenX === pageX` and
+     `screenY === pageY` - and records how far each click landed from the field's
+     centre.
    - [rebrowser-bot-detector](https://bot-detector.rebrowser.net/) - driver-layer
      leaks, not persona plausibility. Its probes must be triggered from the
      driver; results land in `#detections-json`.
    - [botstop.io](https://botstop.io/) - a live production detector used as a
-     pass/fail oracle. It deliberately shows no signal breakdown, so it tells you
-     *whether*, never *why*.
+     pass/fail oracle. Since v12 it lists every signal it checks, with the points
+     each triggered one adds, so it now tells you *why* as well as *whether*. The
+     prose names HUMAN and AUTOMATED whatever the verdict, so `detect.py` and
+     `realref.py` wait for `#allTestsDone` (the page's own "tests finished"
+     marker) and read the version, verdict, score and triggered signals from their
+     elements. The author re-weights signals between versions, which is why the
+     version is recorded with them.
 
    Weak targets, kept only for continuity: `bot.sannysoft.com` is the 2018 Intoli
    and fpscanner checks unchanged, so passing it means you did not fail 2018;
    `bot.incolumitas.com` self-reports v0.6.3 (June 2024) and its author moved on
    to botstop; `browserscan.net` and `pixelscan.net` carry paid placements for the
    antidetect browsers they grade, and at least one of their checks moves on a
-   single flag. Do not treat a green score from those as evidence.
+   single flag; `iphey.com` scores against its own vendor's database; and
+   Fingerprint's playground (`demo.fingerprint.com`) deliberately runs a reduced,
+   older model. Do not treat a green score from those as evidence.
 
 8. **Publish the browser release.** Tag `browser-v<CHROMIUM_VERSION>-<N>`, both
    tarballs, and the verification block from steps 4-7 in the body. Then pin it:
@@ -661,7 +716,8 @@ warm cache volume keeps a rebuild to minutes.
      and with `CUTTLE_VNC=1`, and measures the browser the daemon launched rather
      than one a harness launched: pool runs every detect.py section through the
      daemon's CDP port; session checks canvas readback and the keymap against
-     `benches/posture.json`, maximized window geometry, notification permission
+     `benches/posture.json` (the Windows low-entropy arc against real Chrome on
+     an Intel GPU), maximized window geometry, notification permission
      and are_you_a_bot over 5 loads with the bundled playwright-cli attached.
      Needs `PYLIBS` (the unpacked websocket-client wheel, as above); run each
      persona on its own arch. Exits non-zero on a failed assertion; detector
@@ -693,6 +749,14 @@ times in a row. Generate hunks mechanically with `build/regen-patch.sh <patch>
 patch's header comment), applies them to a copy of the base with `git apply`,
 `cmp`s the result against the edited files, reverses it back to the base, and
 prints the identifiers added and dropped against the committed version.
+
+**Patch work does not need the build host.** `build/check-series.sh <patches>
+<clean-src>` applies the whole series in build order to a copy of the clean
+files it touches and prints OK or FAIL per patch. Once per Chromium version,
+on the build host after prep, export those files from a clean tree with
+`SPARSE_OUT=src-<version>-sparse.tgz` (under a megabyte) and keep the tarball
+locally: it is both the series check's `<clean-src>` and the base tree for
+`regen-patch.sh`. Restore the build host only when the series is final.
 
 **A clean apply proves nothing about a context-free insertion.** A hunk written
 `@@ -192,0 +197,94 @@` carries no context lines at all. `patch` inserts it
@@ -727,7 +791,7 @@ required - a bare `--fingerprint-voices` reads as an empty string, which is
 neither, so the list stays on.
 
 **stealth5 delta.** The series was forked from clark's stealth5 (24 patches) and
-is now 38. Added: `0027-analyser-node-noise`, cherry-picked during the 151
+is now 42. Added: `0027-analyser-node-noise`, cherry-picked during the 151
 rebase once retiring the parity gate removed the reason not to, the
 cuttle-authored `0052`, `0053` and `0054` (hence their `Cuttle*` symbols), and
 with 154 every patch from `0055` to `0065`: canvas noise, the CDP preview guard,
@@ -736,9 +800,14 @@ WebRTC candidates, the WebGL caps table, shader dialect and WebGPU adapter
 persona font (`0063`), the heap limit and the CPU performance tier, and `0066`,
 which keeps a Runtime-enabled driver's stack capture from making `new Error`
 cost grow with call depth, and `0067`, the persona's generic-font defaults and
-Mac ascent; with 156, `0068`, an ungoogled-compat fix for a dangling test-only
-call that broke the link. Dropped: `0041-chrome-stealth-defaults` (see the
-build-pipeline plan, L2), `0036-storage-estimate-from-cli` (stock 154 already
+Mac ascent; with 158, `0069`, which switches off what real Chrome's variations
+seed switches off (Topics, Attribution Reporting, Fenced Frames), `0070`,
+the persona's gzip OS byte and Blob native line endings, `0071`, the persona
+OS's `Math.tanh` bits on measured inputs, `0072`, the built-in AI
+`availability()` answers real desktop Chrome gives, and `0073`, client hints
+that carry the values JS reports. Dropped: `0068` (an ungoogled-compat fix for
+156 that ungoogled 158 made unnecessary), `0041-chrome-stealth-defaults` (see
+the build-pipeline plan, L2), `0036-storage-estimate-from-cli` (stock 154 already
 reports a static quota, and the override created the tell it was meant to hide),
 and `0002-headless-window-chrome` and `0045-headless-user-agent` after the 154
 rebase. Those two patched `headless/lib/{renderer,browser}`, which only the

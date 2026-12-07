@@ -1,6 +1,6 @@
 # cuttle stealth-chromium patch #54 - media queries and DPR read the persona.
 #
-# Source: chromium 154.0.8037.57
+# Source: chromium 158.0.8127.107 (ungoogled-chromium applied)
 #   third_party/blink/renderer/core/css/media_values.cc
 #   third_party/blink/renderer/core/dom/document.cc
 #
@@ -22,7 +22,15 @@
 # selection, the DPR + Sec-CH-DPR client hints and the resource-width hint all
 # agree with the number JS reports. Without it, patching MediaValues alone
 # would make the preload scanner pick the 2x candidate while HTMLImageElement
-# picks 1x - a double fetch and a console warning that is its own tell.
+# picks 1x - a double fetch and a console warning that is its own tell. Those
+# are the subresource hints; the browser adds a navigation's, and patch #73
+# makes it agree.
+#
+# Both DPR seams return window.devicePixelRatio's own number - MediaValues via
+# the document, the document via LocalDOMWindow::devicePixelRatio() - rather
+# than recomputing it. Since 158 that getter (patch #14) scales the persona
+# ratio by the page zoom as stock Chrome does, so @media (resolution), srcset
+# and the DPR hint follow zoom with it and agree at every zoom level.
 #
 # Deliberately NOT patched: LocalFrame::DevicePixelRatio(). It additionally
 # converts IME bounds, autoscroll positions and highlight hit points between
@@ -47,41 +55,15 @@
 diff --git a/third_party/blink/renderer/core/css/media_values.cc b/third_party/blink/renderer/core/css/media_values.cc
 --- a/third_party/blink/renderer/core/css/media_values.cc
 +++ b/third_party/blink/renderer/core/css/media_values.cc
-@@ -4,6 +4,10 @@
+@@ -4,6 +4,7 @@
  
  #include "third_party/blink/renderer/core/css/media_values.h"
  
-+#include "base/command_line.h"
-+#include "chrome/common/cuttle_fingerprint_switches.h"
-+#include "chrome/common/cuttle_seed.h"
-+
++#include "third_party/blink/common/cuttle_seed.h"
  #include "third_party/blink/public/common/css/scripting.h"
  #include "third_party/blink/renderer/core/css/css_resolution_units.h"
  #include "third_party/blink/renderer/core/css/css_to_length_conversion_data.h"
-@@ -33,6 +37,22 @@
- 
- namespace blink {
- 
-+namespace {
-+
-+// cuttle-stealth #54: a real Apple Silicon Mac's built-in panel is Display P3
-+// with EDR headroom, which ui/display/mac/screen_mac.mm turns into
-+// color-gamut: p3, dynamic-range: high and 10 bits per component (the same
-+// condition that makes screen.colorDepth 30, patch #15). The Linux container
-+// reports an sRGB, SDR, 8-bit display. Memoized: media queries evaluate often.
-+bool CuttlePersonaIsMacOS() {
-+  static const bool kIsMacOS =
-+      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
-+          cuttle::switches::kFingerprintPlatform) == "macos";
-+  return kIsMacOS;
-+}
-+
-+}  // namespace
-+
- ForcedColors CSSValueIDToForcedColors(CSSValueID id) {
-   switch (id) {
-     case CSSValueID::kActive:
-@@ -164,26 +184,16 @@
+@@ -164,26 +165,16 @@
  
  int MediaValues::CalculateDeviceWidth(LocalFrame* frame) {
    DCHECK(frame && frame->View() && frame->GetSettings() && frame->GetPage());
@@ -114,14 +96,14 @@ diff --git a/third_party/blink/renderer/core/css/media_values.cc b/third_party/b
  }
  
  bool MediaValues::CalculateStrictMode(LocalFrame* frame) {
-@@ -193,12 +203,20 @@
+@@ -193,12 +184,20 @@
  }
  
  float MediaValues::CalculateDevicePixelRatio(LocalFrame* frame) {
-+  // cuttle-stealth #54: the persona ratio, so @media (resolution) cannot
-+  // disagree with window.devicePixelRatio (patch #14). 0 means no persona.
-+  if (double dpr = cuttle::seed::DevicePixelRatio(); dpr != 0) {
-+    return static_cast<float>(dpr);
++  // cuttle-stealth #54: the document's ratio, which is window.devicePixelRatio
++  // (patch #14), so @media (resolution) agrees with it at every zoom level.
++  if (Document* document = frame->GetDocument()) {
++    return document->DevicePixelRatio();
 +  }
    return frame->DevicePixelRatio();
  }
@@ -129,27 +111,28 @@ diff --git a/third_party/blink/renderer/core/css/media_values.cc b/third_party/b
  bool MediaValues::CalculateDeviceSupportsHDR(LocalFrame* frame) {
    DCHECK(frame);
    DCHECK(frame->GetPage());
-+  if (CuttlePersonaIsMacOS()) {
++  if (cuttle::seed::GetPersona() == cuttle::seed::Persona::kMacOS) {
 +    return true;
 +  }
    return frame->GetPage()
        ->GetChromeClient()
        .GetScreenInfo(*frame)
-@@ -213,6 +231,9 @@
+@@ -212,6 +211,9 @@
+       frame->GetPage()->GetChromeClient().GetScreenInfo(*frame);
    if (screen_info.is_monochrome) {
      return 0;
-   }
-+  if (CuttlePersonaIsMacOS()) {
-+    return 10;
 +  }
++  if (cuttle::seed::GetPersona() == cuttle::seed::Persona::kMacOS) {
++    return 10;
+   }
    return screen_info.depth_per_component;
  }
- 
-@@ -389,6 +410,9 @@
+@@ -389,6 +391,10 @@
        frame->GetPage()->GetMediaFeatureOverrides();
    std::optional<ColorSpaceGamut> override_value =
        overrides ? overrides->GetColorGamut() : std::nullopt;
-+  if (!override_value && CuttlePersonaIsMacOS()) {
++  if (!override_value &&
++      cuttle::seed::GetPersona() == cuttle::seed::Persona::kMacOS) {
 +    return ColorSpaceGamut::P3;
 +  }
    return override_value.value_or(color_space_utilities::GetColorSpaceGamut(
@@ -158,30 +141,20 @@ diff --git a/third_party/blink/renderer/core/css/media_values.cc b/third_party/b
 diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
 --- a/third_party/blink/renderer/core/dom/document.cc
 +++ b/third_party/blink/renderer/core/dom/document.cc
-@@ -29,6 +29,8 @@
- 
- #include "third_party/blink/renderer/core/dom/document.h"
- 
-+#include "chrome/common/cuttle_seed.h"
-+
- #include <algorithm>
- #include <memory>
- #include <optional>
-@@ -9202,6 +9204,17 @@
+@@ -9252,7 +9252,15 @@
  }
  
  float Document::DevicePixelRatio() const {
+-  return GetFrame() ? GetFrame()->DevicePixelRatio() : 1.0;
 +  // cuttle-stealth #54: this ratio drives srcset and image-set() selection,
-+  // the DPR / Sec-CH-DPR client hints and the resource-width hint, so none of
-+  // them can disagree with window.devicePixelRatio (patch #14).
++  // the DPR / Sec-CH-DPR client hints and the resource-width hint, so it is
++  // window.devicePixelRatio's own number (patch #14), zoom included.
 +  //
 +  // Deliberately NOT applied to LocalFrame::DevicePixelRatio(), which also
 +  // converts IME bounds, autoscroll positions and highlight hit points
 +  // between CSS and device pixels - those must keep reading the real display
 +  // or input lands at half coordinates.
-+  if (double dpr = cuttle::seed::DevicePixelRatio(); dpr != 0) {
-+    return static_cast<float>(dpr);
-+  }
-   return GetFrame() ? GetFrame()->DevicePixelRatio() : 1.0;
++  return GetFrame() ? domWindow()->devicePixelRatio() : 1.0;
  }
  
+ bool Document::SetPseudoStateForTesting(Element& element,

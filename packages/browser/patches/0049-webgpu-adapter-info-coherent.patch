@@ -1,7 +1,7 @@
 # clark-browser - Copyright 2026 Clark Labs Inc. - MIT
 # cuttle-stealth-chromium patch #49 - coherent WebGPU GPUAdapterInfo.
 #
-# Source: chromium 151.0.7922.137
+# Source: chromium 158.0.8127.107 (ungoogled-chromium applied)
 #   third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
 #
 # WebGPU exposes adapter identity through GPUAdapter.info and
@@ -16,29 +16,28 @@
 diff --git a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc b/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
 --- a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
 +++ b/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
-@@ -4,7 +4,14 @@
+@@ -4,7 +4,15 @@
  
  #include "third_party/blink/renderer/modules/webgpu/gpu_adapter.h"
  
 +#include <string>
 +#include <string_view>
- #include "services/metrics/public/cpp/ukm_builders.h"
++
 +#include "base/command_line.h"
 +#include "base/strings/string_number_conversions.h"
 +#include "base/strings/string_util.h"
-+#include "chrome/common/cuttle_fingerprint_switches.h"
-+#include "chrome/common/cuttle_seed.h"
+ #include "services/metrics/public/cpp/ukm_builders.h"
++#include "third_party/blink/common/cuttle_fingerprint_switches.h"
++#include "third_party/blink/common/cuttle_seed.h"
  #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
  #include "third_party/blink/renderer/bindings/core/v8/v8_object_builder.h"
  #include "third_party/blink/renderer/bindings/modules/v8/v8_gpu_device_descriptor.h"
-@@ -49,8 +56,244 @@
-       }
-   }
+@@ -51,6 +59,236 @@
    return features;
-+}
-+
+ }
+ 
 +struct CuttleWebGpuPoolEntry {
-+  const char* platform;
++  cuttle::seed::Persona platform;
 +  const char* webgl_vendor;
 +  const char* webgl_renderer;
 +  const char* vendor;
@@ -55,49 +54,49 @@ diff --git a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc b/third_pa
 +};
 +
 +static constexpr CuttleWebGpuPoolEntry kCuttleWebGpuPool[] = {
-+    {"windows",
++    {cuttle::seed::Persona::kWindows,
 +     "Google Inc. (Intel)",
 +     "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)",
 +     "intel",
 +     "gen-12lp",
 +     "0x9a49",
 +     "Intel Iris Xe Graphics"},
-+    {"windows",
++    {cuttle::seed::Persona::kWindows,
 +     "Google Inc. (NVIDIA)",
 +     "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002503) Direct3D11 vs_5_0 ps_5_0, D3D11)",
 +     "nvidia",
 +     "ampere",
 +     "0x2503",
 +     "NVIDIA GeForce RTX 3060"},
-+    {"windows",
++    {cuttle::seed::Persona::kWindows,
 +     "Google Inc. (AMD)",
 +     "ANGLE (AMD, AMD Radeon RX 7600 Direct3D11 vs_5_0 ps_5_0, D3D11)",
 +     "amd",
 +     "rdna-3",
 +     "",
 +     "AMD Radeon RX 7600"},
-+    {"macos",
++    {cuttle::seed::Persona::kMacOS,
 +     "Google Inc. (Apple)",
 +     "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
 +     "apple",
 +     "metal-3",
 +     "",
 +     "Apple M2"},
-+    {"linux",
++    {cuttle::seed::Persona::kLinux,
 +     "Google Inc. (Intel)",
 +     "ANGLE (Intel, Mesa Intel(R) UHD Graphics 620 (KBL GT2), OpenGL 4.6 (Core Profile) Mesa 23.2.1)",
 +     "intel",
 +     "gen-9",
 +     "",
 +     "Mesa Intel UHD Graphics 620"},
-+    {"linux",
++    {cuttle::seed::Persona::kLinux,
 +     "Google Inc. (NVIDIA)",
 +     "ANGLE (NVIDIA Corporation, NVIDIA GeForce RTX 3060/PCIe/SSE2, OpenGL 4.6.0 NVIDIA 550.54.14)",
 +     "nvidia",
 +     "ampere",
 +     "",
 +     "NVIDIA GeForce RTX 3060"},
-+    {"linux",
++    {cuttle::seed::Persona::kLinux,
 +     "Google Inc. (AMD)",
 +     "ANGLE (AMD, AMD Radeon RX 7600 (radeonsi, navi33, LLVM 17.0.6, DRM 3.57, 6.5.0), OpenGL 4.6)",
 +     "amd",
@@ -109,22 +108,16 @@ diff --git a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc b/third_pa
 +bool CuttleHasGpuFingerprint() {
 +  auto* cl = base::CommandLine::ForCurrentProcess();
 +  return cl->HasSwitch(cuttle::switches::kFingerprint) ||
-+         cl->HasSwitch(cuttle::switches::kFingerprintPlatform) ||
++         cuttle::seed::GetPersona() != cuttle::seed::Persona::kNone ||
 +         cl->HasSwitch(cuttle::switches::kFingerprintGpuVendor) ||
 +         cl->HasSwitch(cuttle::switches::kFingerprintGpuRenderer);
 +}
 +
-+std::string CuttleFingerprintPlatform() {
-+  auto* cl = base::CommandLine::ForCurrentProcess();
-+  std::string platform =
-+      cl->GetSwitchValueASCII(cuttle::switches::kFingerprintPlatform);
-+  if (platform == "macos" || platform == "linux")
-+    return platform;
-+  return "windows";
-+}
-+
 +const CuttleWebGpuPoolEntry& CuttlePickWebGpu() {
-+  const std::string platform = CuttleFingerprintPlatform();
++  const auto persona = cuttle::seed::GetPersona();
++  const auto platform = persona == cuttle::seed::Persona::kNone
++                            ? cuttle::seed::Persona::kWindows
++                            : persona;
 +  size_t candidate_count = 0;
 +  for (const auto& entry : kCuttleWebGpuPool) {
 +    if (platform == entry.platform)
@@ -157,8 +150,8 @@ diff --git a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc b/third_pa
 +  if (first == std::string::npos)
 +    return "0x0";
 +  return "0x" + id.substr(first);
- }
- 
++}
++
 +std::string CuttleDeviceIdFromRenderer(const std::string& renderer) {
 +  const size_t begin = renderer.find("(0x");
 +  if (begin == std::string::npos)
@@ -276,16 +269,16 @@ diff --git a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc b/third_pa
  }  // anonymous namespace
  
  GPUAdapter::GPUAdapter(
-@@ -104,6 +347,15 @@
+@@ -104,6 +342,15 @@
    }
    description_ = String::FromUtf8(info.device);
    driver_ = String::FromUtf8(info.description);
 +  if (CuttleHasGpuFingerprint()) {
-+    const CuttleWebGpuInfo clark_info = CuttleSelectedWebGpuInfo();
-+    vendor_ = String::FromUtf8(clark_info.vendor);
-+    architecture_ = String::FromUtf8(clark_info.architecture);
-+    device_ = String::FromUtf8(clark_info.device);
-+    description_ = String::FromUtf8(clark_info.description);
++    const CuttleWebGpuInfo cuttle_info = CuttleSelectedWebGpuInfo();
++    vendor_ = String::FromUtf8(cuttle_info.vendor);
++    architecture_ = String::FromUtf8(cuttle_info.architecture);
++    device_ = String::FromUtf8(cuttle_info.device);
++    description_ = String::FromUtf8(cuttle_info.description);
 +    driver_ = description_;
 +  }
 +

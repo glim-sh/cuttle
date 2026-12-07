@@ -2,15 +2,19 @@ package serve
 
 import (
 	"context"
+	crand "crypto/rand"
 	"encoding/json"
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/glim-sh/cuttle/internal/fingerprint"
 )
 
 // Behavioral humanization rewrites a driver's instant CDP Input events into
@@ -64,12 +68,27 @@ const (
 	typoCorrectSpreadMs = 45.0
 )
 
+// CDP's mouseWheel always carries exactly one tick (input_handler.cc sets
+// wheel_ticks to +-1), and a page reads that tick as wheelDeltaY 120. So every
+// event is one notch of the persona's wheel, or wheelDeltaY and deltaY disagree.
 const (
-	scrollChunkPx  = 32.0 // nominal pixels per emitted wheel notch
-	scrollMinSteps = 3
-	scrollMaxSteps = 40
-	scrollDtMs     = 22.0 // median gap between notches at cruise
-	scrollDtSigma  = 0.30
+	wheelNotchWindowsPx = 100.0 // 3 lines per tick x kScrollbarPixelsPerLine (100/3)
+	wheelNotchMacPx     = 40.0  // kScrollbarPixelsPerCocoaTick
+	scrollMaxNotches    = 100
+
+	scrollStrokeMin     = 2 // notches one finger stroke rolls
+	scrollStrokeMax     = 6
+	scrollNotchGapMs    = 30.0 // median gap between notches inside a stroke
+	scrollNotchSigma    = 0.30
+	scrollStrokePauseMs = 160.0 // median pause to reposition the finger between strokes
+	scrollStrokeSigma   = 0.35
+
+	// scrollBudget caps one wheel command's paced plan. The driver is answered
+	// only after the last notch and the humanizer runs on the reader goroutine, so
+	// a 100-notch plan at natural pace held every command on the connection for
+	// 5-7s. Over budget every gap shrinks by one factor: notches stay whole and
+	// the strokes keep their rhythm, just quicker.
+	scrollBudget = 2500 * time.Millisecond
 )
 
 const (
@@ -79,12 +98,18 @@ const (
 	clickHoldSigma = 0.35
 
 	queryTimeout = 2 * time.Second // bound on one probe round-trip
-	// worldTimeout bounds the two setup calls that build a session's isolated
-	// world. They are not the gate itself, and they are sequential
-	// (createIsolatedWorld needs getFrameTree's frameId), so at queryTimeout they
-	// could add 4s to the first click of a session - against awaitStable's promise
-	// that a click is never blocked, only delayed. Both are cheap browser-side
-	// lookups: a browser that misses this deadline was going to stall the probe too.
+	// aimTimeout bounds one aim probe. The aim is optional - an unanswered first
+	// probe presses the driver's exact point, an unanswered re-check keeps the
+	// aim - so a slow page costs a click a quarter second, not the 2s a
+	// settle-gate probe may take.
+	aimTimeout = 250 * time.Millisecond
+	// worldTimeout bounds the three setup calls that build a session's isolated
+	// world and plant its mark, all together. They are not the gate itself, and
+	// they are sequential (createIsolatedWorld needs getFrameTree's frameId), so
+	// with queryTimeout on each they could add 6s to the first click of a
+	// session - against awaitStable's promise that a click is never blocked, only
+	// delayed. All three are cheap browser-side calls: a browser that misses this
+	// deadline was going to stall the probe too.
 	worldTimeout = 500 * time.Millisecond
 
 	// Settle gate: wait for the target under the click point to stop moving
@@ -106,6 +131,24 @@ const (
 	tightHoldMs      = 30.0
 	tightHoldSpread  = 10.0
 )
+
+// Off-centre aim. A click within 1px of a control's centre is a known automation
+// tell (Playwright aims at the exact centre), so the cursor goes to a gaussian
+// point around it instead: spread scaled to the box, kept aimInsetPx off its
+// edges and aimMinOffPx off its centre on at least one axis, so a page rounding
+// the click to whole pixels still sees it more than 1px away.
+const (
+	aimSpreadFrac  = 0.16 // sigma per axis as a fraction of the box side
+	aimSpreadMaxPx = 24.0
+	aimInsetPx     = 6.0
+	aimMinOffPx    = 2.0
+	aimTries       = 8
+)
+
+// mouseDownForce is the pressure a real mouse reports while a button is held.
+// CDP defaults force to 0 and blink passes it through as PointerEvent.pressure,
+// mapping only a NaN force (a real mouse) to 0.5.
+const mouseDownForce = 0.5
 
 // clickTarget is what the settle gate saw under the click point: the aria toggle
 // state the post-click verify re-checks, plus enough identity to report what the
@@ -142,6 +185,7 @@ const (
 	cdpText      = "text"
 	cdpValue     = "value"
 	cdpURL       = "url"
+	cdpExpr      = "expression"
 	targetPage   = "page"
 
 	cdpReturnByValue = "returnByValue"
@@ -238,7 +282,7 @@ func planMouseMove(rng *rand.Rand, fromX, fromY, toX, toY float64) []mouseEvent 
 		events = append(events, mouseEvent{x: bx + tx, y: by + ty, dt: dt})
 	}
 	// Pin the last sample to the exact target so tremor never leaves the cursor
-	// a pixel off where the driver asked to click.
+	// a pixel off the move's target, where the press lands.
 	events[len(events)-1] = mouseEvent{x: toX, y: toY, dt: events[len(events)-1].dt}
 
 	// Occasional overshoot then correction: land a few px past, settle back.
@@ -300,39 +344,69 @@ type scrollEvent struct {
 	dt     time.Duration
 }
 
-// planScroll decomposes a single (deltaX,deltaY) wheel command into a burst of
-// smaller notches under a trapezoidal velocity profile (ease in, cruise, ease
-// out), paced slower at the ends. The notches sum EXACTLY to the requested delta
-// so the final scroll position is unchanged - the last notch absorbs rounding.
-func planScroll(rng *rand.Rand, deltaX, deltaY float64) []scrollEvent {
-	mag := math.Hypot(deltaX, deltaY)
-	if mag < scrollChunkPx {
-		return []scrollEvent{{dx: deltaX, dy: deltaY, dt: jitterDur(rng, 12, 6)}}
+// planScroll turns one (deltaX,deltaY) wheel command into whole notches of
+// notchPx, one axis per notch, rolled in short finger strokes: quick notches
+// that slow at a stroke's ends, then a pause before the next stroke. The total is
+// the request rounded to whole notches, at least one per non-zero axis, since no
+// real wheel scrolls a fraction of a notch, and at most scrollMaxNotches per
+// axis. The whole plan fits in scrollBudget.
+func planScroll(rng *rand.Rand, deltaX, deltaY, notchPx float64) []scrollEvent {
+	events := make([]scrollEvent, 0, notchCount(deltaY, notchPx)+notchCount(deltaX, notchPx))
+	for range notchCount(deltaY, notchPx) {
+		events = append(events, scrollEvent{dy: math.Copysign(notchPx, deltaY)})
 	}
-	steps := clampI(int(math.Round(mag/scrollChunkPx)), scrollMinSteps, scrollMaxSteps)
-
-	weights := make([]float64, steps)
-	var sum float64
-	for i := range steps {
-		p := (float64(i) + 0.5) / float64(steps)
-		weights[i] = scrollEnvelope(p) * (0.85 + rng.Float64()*0.3)
-		sum += weights[i]
+	for range notchCount(deltaX, notchPx) {
+		events = append(events, scrollEvent{dx: math.Copysign(notchPx, deltaX)})
 	}
 
-	events := make([]scrollEvent, steps)
-	var accX, accY float64
-	for i := range steps {
-		frac := weights[i] / sum
-		dx, dy := deltaX*frac, deltaY*frac
-		accX, accY = accX+dx, accY+dy
-		// Ends scroll slower (bigger gaps) than the cruise middle.
-		p := (float64(i) + 0.5) / float64(steps)
-		dtMs := scrollDtMs / scrollEnvelope(p) * logNormal(rng, scrollDtSigma)
-		events[i] = scrollEvent{dx: dx, dy: dy, dt: time.Duration(dtMs * float64(time.Millisecond))}
+	pos, size := 0, scrollStrokeSize(rng)
+	for i := range events {
+		switch {
+		case i == 0:
+			events[i].dt = jitterDur(rng, 12, 6)
+		case pos == 0:
+			events[i].dt = time.Duration(scrollStrokePauseMs * logNormal(rng, scrollStrokeSigma) * float64(time.Millisecond))
+		default:
+			p := (float64(pos) + 0.5) / float64(size)
+			events[i].dt = time.Duration(scrollNotchGapMs / scrollEnvelope(p) * logNormal(rng, scrollNotchSigma) * float64(time.Millisecond))
+		}
+		if pos++; pos == size {
+			pos, size = 0, scrollStrokeSize(rng)
+		}
 	}
-	events[steps-1].dx += deltaX - accX
-	events[steps-1].dy += deltaY - accY
+	var total time.Duration
+	for _, e := range events {
+		total += e.dt
+	}
+	if total > scrollBudget {
+		f := float64(scrollBudget) / float64(total)
+		for i := range events {
+			events[i].dt = time.Duration(float64(events[i].dt) * f)
+		}
+	}
 	return events
+}
+
+// notchCount is how many whole notches of notchPx best cover delta.
+func notchCount(delta, notchPx float64) int {
+	if delta == 0 {
+		return 0
+	}
+	return clampI(int(math.Round(math.Abs(delta)/notchPx)), 1, scrollMaxNotches)
+}
+
+func scrollStrokeSize(rng *rand.Rand) int {
+	return scrollStrokeMin + rng.IntN(scrollStrokeMax-scrollStrokeMin+1)
+}
+
+// wheelNotchPx is one notch of the persona's wheel. The macOS persona's
+// devicePixelRatio of 2 halves both deltaY and wheelDeltaY, so their ratio, the
+// thing a page can check, stays a real Mac's.
+func wheelNotchPx() float64 {
+	if fingerprint.PersonaIsMacOS() {
+		return wheelNotchMacPx
+	}
+	return wheelNotchWindowsPx
 }
 
 // scrollEnvelope is a trapezoid in [0,1]: ramps up over the first fifth, cruises
@@ -383,9 +457,15 @@ type humanizer struct {
 
 	// cursor + last-click state, touched only by the client->browser goroutine.
 	curX, curY               float64
-	lastClickX, lastClickY   float64 // humanized point a press landed on, reused by its release
+	lastClickX, lastClickY   float64 // humanized point a press landed on; a held move or release at the press point goes there
 	lastPressCX, lastPressCY float64 // the driver's ORIGINAL press coords, to tell a click from a drag
 	haveClick                bool
+
+	// aim is the off-centre point the cursor was sent to when the driver aimed at
+	// aimFrom; a later move or press at the same driver point reuses it.
+	aimFromX, aimFromY float64
+	aimX, aimY         float64
+	haveAim            bool
 
 	// toggle state (aria-expanded/-pressed/-checked) of the element under the last
 	// press, captured by the settle gate and re-checked after release so a click a
@@ -402,7 +482,7 @@ type humanizer struct {
 	nextID   int64
 	pending  map[int64]struct{}
 	waiters  map[int64]chan []byte // ids whose response is awaited (queries) not just swallowed
-	worlds   map[string]int64      // session id -> isolated-world context for the probes
+	worlds   map[string]probeWorld // session id -> isolated world for the probes
 	inFlight atomic.Int64          // count of pending injected ids; a cheap steady-state gate
 }
 
@@ -419,7 +499,7 @@ func newHumanizer(ctx context.Context, enabled bool, secrets *secretStore, seed 
 		nextID:     humanizeIDBase,
 		pending:    map[int64]struct{}{},
 		waiters:    map[int64]chan []byte{},
-		worlds:     map[string]int64{},
+		worlds:     map[string]probeWorld{},
 	}
 }
 
@@ -454,9 +534,18 @@ func (h *humanizer) handleMouse(msg, params map[string]any, sid string) bool {
 	case "mouseMoved":
 		// Replace the instant teleport with a curved, paced trajectory, then
 		// answer the driver's command ourselves - the browser never sees the
-		// original single move, only our sequence.
-		h.emitMove(h.curX, h.curY, x, y, sid, buttons, modifiers)
-		h.curX, h.curY = x, y
+		// original single move, only our sequence. A move with a button held is a
+		// drag, whose path the driver means exactly, so only a free move is aimed;
+		// a held move back at the press point returns to where the press landed.
+		tx, ty := x, y
+		switch {
+		case buttons == 0:
+			tx, ty = h.aimAt(sid, x, y)
+		case h.atPress(x, y):
+			tx, ty = h.lastClickX, h.lastClickY
+		}
+		h.emitMove(h.curX, h.curY, tx, ty, sid, buttons, modifiers)
+		h.curX, h.curY = tx, ty
 		id, _ := clientID(msg)
 		_ = h.clientSend(websocket.MessageText, okResponse(id, sid))
 		return true
@@ -479,29 +568,32 @@ func (h *humanizer) handleMouse(msg, params map[string]any, sid string) bool {
 			logWarn("humanize: click at (%.0f,%.0f) landed on %s%s - a different element took the point while settling",
 				x, y, tgt.desc, where)
 		}
-		// Press at the driver's target - NO off-centre re-aim. The old off-centre
-		// pick fired a second, 12-sample micro-move between the approach and the
-		// press; blur/dismiss-sensitive widgets (Material/CDK selects, menus) read
-		// that stray motion as a mouse-leave and never open, or open then close.
-		// Pressing where the approach landed keeps the click one coherent gesture.
-		// A press with no preceding move still gets an approach so the cursor is
-		// really on the target before the button goes down.
-		if math.Hypot(x-h.curX, y-h.curY) > 2 {
-			h.emitMove(h.curX, h.curY, x, y, sid, buttons, modifiers)
+		// Press where the approach already aimed: aimAt reuses the aim of the move
+		// to this same driver point, and keeps it when its re-check gets no answer.
+		// A fresh pick, or a fall back to the exact point, would fire a micro-move
+		// away from where the cursor rests, and blur/dismiss-sensitive widgets
+		// (Material/CDK selects, menus) read that as a mouse-leave and never open.
+		// Only a re-check that answers "no longer on the element" moves the press.
+		// A press with no preceding move still gets an approach, made before the
+		// button goes down so it carries none.
+		px, py := h.aimAt(sid, x, y)
+		if math.Hypot(px-h.curX, py-h.curY) > 2 {
+			h.emitMove(h.curX, h.curY, px, py, sid, 0, modifiers)
 		}
-		h.curX, h.curY = x, y
+		h.curX, h.curY = px, py
 		h.lastPressCX, h.lastPressCY = x, y
-		h.lastClickX, h.lastClickY = x, y
+		h.lastClickX, h.lastClickY = px, py
 		h.haveClick = true
 		h.sleep(h.prePressDwell())
-		params["x"], params["y"] = x, y
+		params["x"], params["y"] = px, py
+		setButtonForce(params)
 		return h.forwardRewritten(msg)
 	case "mouseReleased":
 		// Release at the same point as its press (a click), holding the button a
 		// human moment first. A release whose coords differ from the press is a
 		// drag - forward it verbatim rather than snap it to the press point.
 		px, py := x, y
-		isClick := h.haveClick && math.Hypot(x-h.lastPressCX, y-h.lastPressCY) < 2
+		isClick := h.atPress(x, y)
 		isLeftClick := isClick && asString(params["button"]) == "left"
 		if isClick {
 			px, py = h.lastClickX, h.lastClickY
@@ -510,6 +602,7 @@ func (h *humanizer) handleMouse(msg, params map[string]any, sid string) bool {
 		h.curX, h.curY = px, py
 		h.sleep(h.clickHold())
 		params["x"], params["y"] = px, py
+		setButtonForce(params)
 		// Settle-before-ack: a left click on an element that exposes a toggle state
 		// (aria-expanded/-pressed/-checked) is the race-prone case - the widget
 		// opens a beat after the click, so a driver that snapshots the instant its
@@ -528,8 +621,12 @@ func (h *humanizer) handleMouse(msg, params map[string]any, sid string) bool {
 		}
 		return h.forwardRewritten(msg)
 	case "mouseWheel":
-		// Replace one big wheel event with a paced burst of smaller notches that
-		// sum to the exact requested delta, then answer the driver ourselves.
+		// Replace one big wheel event with paced whole notches, then answer the
+		// driver ourselves. A driver wheels where it believes the cursor is, so a
+		// wheel at the point it last aimed goes to the aim the cursor really sits on.
+		if h.haveAim && x == h.aimFromX && y == h.aimFromY {
+			x, y = h.aimX, h.aimY
+		}
 		h.emitScroll(x, y, asFloat(params["deltaX"]), asFloat(params["deltaY"]), sid, modifiers)
 		id, _ := clientID(msg)
 		_ = h.clientSend(websocket.MessageText, okResponse(id, sid))
@@ -537,6 +634,12 @@ func (h *humanizer) handleMouse(msg, params map[string]any, sid string) bool {
 	default:
 		return false
 	}
+}
+
+// atPress reports whether the driver's (x,y) is the held press's own point,
+// within the 2px that still makes a release there a click rather than a drag.
+func (h *humanizer) atPress(x, y float64) bool {
+	return h.haveClick && math.Hypot(x-h.lastPressCX, y-h.lastPressCY) < 2
 }
 
 // handleKey paces a driver key event with human timing and, occasionally,
@@ -945,9 +1048,14 @@ func (h *humanizer) emitMove(fromX, fromY, toX, toY float64, sid string, buttons
 	}
 }
 
-// emitScroll dispatches a paced wheel burst summing to the requested delta.
+// emitScroll dispatches the requested scroll as paced whole wheel notches.
 func (h *humanizer) emitScroll(x, y, deltaX, deltaY float64, sid string, modifiers float64) {
-	for _, e := range planScroll(h.rng, deltaX, deltaY) {
+	notch := wheelNotchPx()
+	if math.Max(math.Abs(deltaX), math.Abs(deltaY)) > (scrollMaxNotches+0.5)*notch {
+		logInfo("humanize: wheel (%.0f,%.0f) capped at %d notches of %.0fpx per command; the rest needs another wheel",
+			deltaX, deltaY, scrollMaxNotches, notch)
+	}
+	for _, e := range planScroll(h.rng, deltaX, deltaY, notch) {
 		if !h.sleep(e.dt) {
 			return
 		}
@@ -957,6 +1065,147 @@ func (h *humanizer) emitScroll(x, y, deltaX, deltaY float64, sid string, modifie
 			return
 		}
 	}
+}
+
+// aimAt returns where the cursor really goes when the driver aims at (x,y). A
+// point at the exact centre of an element, which is where Playwright's click()
+// aims, becomes a verified off-centre point inside that element; any other point,
+// and any doubt, stays exact. The same driver point keeps the same aim while it
+// still hits, so hover-then-click and a double click land as one gesture.
+//
+// Aiming runs only in the session's isolated world. In the main world the page
+// owns elementFromPoint and getBoundingClientRect, so it could choose where the
+// press lands; with no isolated world the press goes to the exact point.
+func (h *humanizer) aimAt(sid string, x, y float64) (float64, float64) {
+	world := h.isolatedWorld(sid)
+	if world.id == 0 {
+		h.haveAim = false
+		return x, y
+	}
+	if h.haveAim && x == h.aimFromX && y == h.aimFromY {
+		// No answer is no evidence the aim stopped hitting: keep it (see the press
+		// path in handleMouse). Only an answered miss re-aims.
+		if i, answered := h.aimHit(sid, world, x, y, [][2]float64{{h.aimX, h.aimY}}); i == 0 || !answered {
+			return h.aimX, h.aimY
+		}
+	}
+	h.haveAim = false
+	res, ok, _ := h.evaluateIn(sid, centredBoxExpr(x, y), world, aimTimeout)
+	if !ok || res == nil {
+		return x, y
+	}
+	box := aimBox{x: asFloat(res["left"]), y: asFloat(res["top"]), w: asFloat(res["width"]), h: asFloat(res["height"])}
+	// The probe already requires this; checked again so no answer can steer the
+	// draw around a box that is not the driver's target.
+	if box.w < 1 || box.h < 1 || math.Abs(box.x+box.w/2-x) > 1 || math.Abs(box.y+box.h/2-y) > 1 {
+		return x, y
+	}
+	// A wide draw can land on something covering part of the element (an
+	// overlay, a positioned sibling, a nested control), so a tighter draw backs it up.
+	wx, wy := offCentre(h.rng, box, 1)
+	nx, ny := offCentre(h.rng, box, 0.5)
+	pts := [][2]float64{{wx, wy}, {nx, ny}}
+	i, _ := h.aimHit(sid, world, x, y, pts)
+	if i < 0 {
+		return x, y
+	}
+	h.aimFromX, h.aimFromY = x, y
+	h.aimX, h.aimY = pts[i][0], pts[i][1]
+	h.haveAim = true
+	return h.aimX, h.aimY
+}
+
+// aimHit returns the index of the first point that still lands inside the
+// element centred on (cx,cy) and under the same interactive element as the
+// centre does, or -1. answered is false when the probe got no answer at all.
+func (h *humanizer) aimHit(sid string, world probeWorld, cx, cy float64, pts [][2]float64) (int, bool) {
+	res, ok, _ := h.evaluateIn(sid, aimHitExpr(cx, cy, pts), world, aimTimeout)
+	if !ok || res == nil {
+		return -1, false
+	}
+	i, ok := res["i"].(float64)
+	if !ok {
+		return -1, false
+	}
+	if i < 0 || int(i) >= len(pts) {
+		return -1, true
+	}
+	return int(i), true
+}
+
+// aimBox is an element's viewport box, as getBoundingClientRect reports it.
+type aimBox struct{ x, y, w, h float64 }
+
+// offCentre draws a press point inside b around its centre: gaussian per axis
+// with sigma scaled by spread, aimInsetPx off the edges where the box allows, and
+// aimMinOffPx off the centre on some axis whenever the box is 8px or more a side.
+func offCentre(rng *rand.Rand, b aimBox, spread float64) (float64, float64) {
+	cx, cy := b.x+b.w/2, b.y+b.h/2
+	hx := b.w/2 - math.Min(aimInsetPx, b.w/4)
+	hy := b.h/2 - math.Min(aimInsetPx, b.h/4)
+	sx := math.Min(b.w*aimSpreadFrac, aimSpreadMaxPx) * spread
+	sy := math.Min(b.h*aimSpreadFrac, aimSpreadMaxPx) * spread
+	for range aimTries {
+		dx, dy := rng.NormFloat64()*sx, rng.NormFloat64()*sy
+		if math.Abs(dx) <= hx && math.Abs(dy) <= hy && math.Max(math.Abs(dx), math.Abs(dy)) >= aimMinOffPx {
+			return cx + dx, cy + dy
+		}
+	}
+	// The draws keep missing a box small for its spread: put one random axis
+	// aimMinOffPx off the centre and the other anywhere up to that, inside the inset.
+	dx, dy := aimMinOffPx, (rng.Float64()*2-1)*aimMinOffPx
+	if rng.IntN(2) == 0 {
+		dx = -dx
+	}
+	if rng.IntN(2) == 0 {
+		dx, dy = dy, dx
+	}
+	return cx + clampF(dx, -hx, hx), cy + clampF(dy, -hy, hy)
+}
+
+// aimJS defines the helpers the aim probes share. hit resolves the element at a
+// point through open shadow roots; up steps to the parent, out of a shadow root
+// to its host; act is the nearest interactive element at or above e, or null.
+// centred is the element whose box is centred within 1px on (cx,cy) - the hit
+// there or one of its ancestors - or null when none is, or when the point is
+// over a frame, whose inside a probe cannot see.
+const aimJS = `var I='a,button,input,select,textarea,label,summary,[role=button],[role=link],[role=checkbox],` +
+	`[role=radio],[role=switch],[role=menuitem],[role=tab],[role=option],[onclick],[tabindex]';` +
+	`function hit(x,y){var e=document.elementFromPoint(x,y);` +
+	`for(var d=0;e&&e.shadowRoot&&d<32;d++){var s=e.shadowRoot.elementFromPoint(x,y);if(!s||s===e)break;e=s;}return e;}` +
+	`function up(e){return e.parentElement||(e.parentNode&&e.parentNode.host)||null;}` +
+	`function act(e){for(;e;e=up(e))if(e.matches(I))return e;return null;}` +
+	`function centred(cx,cy){for(var e=hit(cx,cy),d=0;e&&d<8;d++,e=up(e)){if(e.tagName==='IFRAME'||e.tagName==='FRAME')return null;` +
+	`var r=e.getBoundingClientRect();if(Math.abs(r.left+r.width/2-cx)<=1&&Math.abs(r.top+r.height/2-cy)<=1)return e;}return null;}`
+
+// aimExactJS selects what an off-centre press would change the outcome of: on
+// a slider, a canvas or a media element the press point is itself the input,
+// and a draggable is grabbed at that offset for the whole drag.
+const aimExactJS = `'input[type=range],canvas,video,audio,[draggable=true]'`
+
+// centredBoxExpr returns the box of the element centred on (cx,cy), or null -
+// also when the centred element, or anything between it and the point, is one
+// aimExactJS names.
+func centredBoxExpr(cx, cy float64) string {
+	return fmt.Sprintf(`(function(cx,cy){%s;var e=centred(cx,cy);if(!e)return null;`+
+		`for(var n=hit(cx,cy);n;n=up(n)){if(n.matches(%s))return null;if(n===e)break;}`+
+		`var r=e.getBoundingClientRect();return{left:r.left,top:r.top,width:r.width,height:r.height};})(%g,%g)`,
+		aimJS, aimExactJS, cx, cy)
+}
+
+// aimHitExpr returns {i} for the first of pts that hits the element centred on
+// (cx,cy), or a node inside it, under the same interactive element the centre
+// hits (both may be none), i=-1 for none. A row's off-centre point must not land
+// on a button nested in the row.
+func aimHitExpr(cx, cy float64, pts [][2]float64) string {
+	list := make([]string, len(pts))
+	for i, p := range pts {
+		list[i] = fmt.Sprintf("[%g,%g]", p[0], p[1])
+	}
+	return fmt.Sprintf(`(function(cx,cy,pts){%s;var e=centred(cx,cy);if(!e)return{i:-1};var a=act(hit(cx,cy));`+
+		`for(var i=0;i<pts.length;i++){var h=hit(pts[i][0],pts[i][1]),n=h;while(n&&n!==e)n=up(n);`+
+		`if(n&&act(h)===a)return{i:i};}return{i:-1};})(%g,%g,[%s])`,
+		aimJS, cx, cy, strings.Join(list, ","))
 }
 
 // awaitStable is the fail-open settle gate. It waits until whatever element is
@@ -1047,6 +1296,7 @@ func tightClickParams(typ string, x, y, buttons, modifiers float64) map[string]a
 	if modifiers != 0 {
 		p["modifiers"] = modifiers
 	}
+	setButtonForce(p)
 	return p
 }
 
@@ -1120,7 +1370,8 @@ func (h *humanizer) callOn(ctx context.Context, send func(websocket.MessageType,
 // main-world evaluate is observable by the page - it can trap elementFromPoint or
 // getBoundingClientRect and read the probe as automation. An isolated world sees
 // the same DOM, so the probe expressions are unchanged. If the world cannot be
-// built the probe still runs in the main world rather than dropping the gate.
+// built the probe still runs in the main world rather than dropping the gate
+// (the aim does not: see aimAt).
 func (h *humanizer) query(sid, expr string) (map[string]any, bool) {
 	return h.queryWithin(sid, expr, queryTimeout)
 }
@@ -1149,13 +1400,14 @@ func (h *humanizer) evaluate(sid, expr string, timeout time.Duration) (map[strin
 	return h.evaluateIn(sid, expr, h.isolatedWorld(sid), timeout)
 }
 
-// evaluateIn runs one probe in an EXPLICIT execution context. ctxID 0 is the
-// page's main world, which only a caller that can live with a page-authored
-// answer may ask for (see probe, which cannot).
-func (h *humanizer) evaluateIn(sid, expr string, ctxID int64, timeout time.Duration) (map[string]any, bool, bool) {
-	params := map[string]any{"expression": expr, cdpReturnByValue: true}
-	if ctxID != 0 {
-		params["contextId"] = ctxID
+// evaluateIn runs one probe in an EXPLICIT world. The zero world is the page's
+// main world, which only a caller that can live with a page-authored answer may
+// ask for (see probe and aimAt, which cannot).
+func (h *humanizer) evaluateIn(sid, expr string, w probeWorld, timeout time.Duration) (map[string]any, bool, bool) {
+	params := map[string]any{cdpExpr: expr, cdpReturnByValue: true}
+	if w.id != 0 {
+		params[cdpExpr] = w.guard(expr)
+		params["contextId"] = w.id
 	}
 	data, sent := h.callWithin(sid, "Runtime.evaluate", params, timeout)
 	if !sent {
@@ -1173,27 +1425,26 @@ func (h *humanizer) evaluateIn(sid, expr string, ctxID int64, timeout time.Durat
 	if json.Unmarshal(data, &resp) != nil {
 		return nil, false, false
 	}
-	if len(resp.Error) > 0 {
-		// Only a probe that actually carried a contextId can have been rejected for
-		// a stale one; without it the error is a different class (detached target,
-		// dead session) and dropping the cache would just buy two more round-trips
-		// on the next probe.
-		if ctxID == 0 {
+	if len(resp.Error) == 0 {
+		var val map[string]any
+		if len(resp.Result.Result.Value) == 0 || json.Unmarshal(resp.Result.Result.Value, &val) != nil {
 			return nil, false, false
 		}
-		h.mu.Lock()
-		delete(h.worlds, sid)
-		h.mu.Unlock()
-		return nil, false, true
+		if w.id == 0 || !asBool(val["stale"]) {
+			return val, true, false
+		}
 	}
-	if len(resp.Result.Result.Value) == 0 {
+	// Only a probe that actually carried a contextId can have been rejected for
+	// a stale one, or answered without the world's mark; without it the error is
+	// a different class (detached target, dead session) and dropping the cache
+	// would just buy two more round-trips on the next probe.
+	if w.id == 0 {
 		return nil, false, false
 	}
-	var val map[string]any
-	if json.Unmarshal(resp.Result.Result.Value, &val) != nil {
-		return nil, false, false
-	}
-	return val, true, false
+	h.mu.Lock()
+	delete(h.worlds, sid)
+	h.mu.Unlock()
+	return nil, false, true
 }
 
 // invalidateWorld drops a session's cached isolated world when its document is
@@ -1221,7 +1472,7 @@ func (h *humanizer) invalidateWorld(data []byte) {
 			return
 		}
 		h.mu.Lock()
-		if cur, cached := h.worlds[sid]; cached && cur == id {
+		if cur, cached := h.worlds[sid]; cached && cur.id == id {
 			delete(h.worlds, sid)
 		}
 		h.mu.Unlock()
@@ -1240,40 +1491,54 @@ func (h *humanizer) invalidateWorld(data []byte) {
 // would otherwise pay two failed round-trips on every one of the ~17 probes a
 // click fires. The cost of that choice is that such a session keeps probing the
 // main world for the rest of the connection, so the downgrade is logged.
-func (h *humanizer) isolatedWorld(sid string) int64 {
+func (h *humanizer) isolatedWorld(sid string) probeWorld {
 	return h.isolatedWorldWithin(sid, worldTimeout)
 }
 
-// isolatedWorldWithin is isolatedWorld under an explicit per-call deadline, for
-// a caller whose whole sequence is budgeted. The two setup calls are sequential,
-// so each gets half of what is left.
-func (h *humanizer) isolatedWorldWithin(sid string, timeout time.Duration) int64 {
+// isolatedWorldWithin is isolatedWorld under an explicit deadline, for a caller
+// whose whole sequence is budgeted. The setup calls share it.
+func (h *humanizer) isolatedWorldWithin(sid string, timeout time.Duration) probeWorld {
 	h.mu.Lock()
-	ctxID, cached := h.worlds[sid]
+	w, cached := h.worlds[sid]
 	h.mu.Unlock()
 	if cached {
-		return ctxID
+		return w
 	}
 
-	ctxID = h.createWorld(sid, timeout/2)
-	if ctxID == 0 {
-		logWarn("humanize: no isolated world for session %q; probes fall back to the page's main world", sid)
+	w = h.createWorld(sid, timeout)
+	if w.id == 0 {
+		logWarn("humanize: no isolated world for session %q; probes fall back to the page's main world and clicks press the exact point", sid)
 	}
 	h.mu.Lock()
-	h.worlds[sid] = ctxID
+	h.worlds[sid] = w
 	h.mu.Unlock()
-	return ctxID
+	return w
 }
 
-// createWorld builds the isolated world for a session, returning 0 if any step
-// fails (no Page domain, a detached target, a dead connection).
-func (h *humanizer) createWorld(sid string, step time.Duration) int64 {
-	if step <= 0 {
-		step = worldTimeout
-	}
-	data, ok := h.callWithin(sid, "Page.getFrameTree", map[string]any{}, step)
+// probeWorld is a session's isolated world for the probes. CDP reuses context
+// ids across processes, so after a navigation the humanizer never saw, id can
+// name another context - even the new page's main world. createWorld plants a
+// random mark under a random key in the world, and guard checks it first.
+type probeWorld struct {
+	id        int64
+	key, mark string
+}
+
+// guard makes expr answer {stale:true} without running in any context that
+// does not hold the world's mark. A page never sees the mark, so whatever it
+// hooks, it cannot pass the check.
+func (w probeWorld) guard(expr string) string {
+	return fmt.Sprintf(`globalThis[%q]!==%q?{stale:true}:%s`, w.key, w.mark, expr)
+}
+
+// createWorld builds the isolated world for a session and plants its mark,
+// returning the zero world if any step fails (no Page domain, a detached
+// target, a dead connection). The steps run in sequence within timeout.
+func (h *humanizer) createWorld(sid string, timeout time.Duration) probeWorld {
+	deadline := time.Now().Add(timeout)
+	data, ok := h.callWithin(sid, "Page.getFrameTree", map[string]any{}, budgetFor(deadline, timeout))
 	if !ok {
-		return 0
+		return probeWorld{}
 	}
 	var tree struct {
 		Result struct {
@@ -1285,25 +1550,37 @@ func (h *humanizer) createWorld(sid string, step time.Duration) int64 {
 		} `json:"result"`
 	}
 	if json.Unmarshal(data, &tree) != nil || tree.Result.FrameTree.Frame.ID == "" {
-		return 0
+		return probeWorld{}
 	}
 
 	data, ok = h.callWithin(sid, "Page.createIsolatedWorld", map[string]any{
 		"frameId":   tree.Result.FrameTree.Frame.ID,
 		"worldName": isolatedWorldName,
-	}, step)
+	}, budgetFor(deadline, timeout))
 	if !ok {
-		return 0
+		return probeWorld{}
 	}
 	var world struct {
 		Result struct {
 			ExecutionContextID int64 `json:"executionContextId"`
 		} `json:"result"`
 	}
-	if json.Unmarshal(data, &world) != nil {
-		return 0
+	if json.Unmarshal(data, &world) != nil || world.Result.ExecutionContextID == 0 {
+		return probeWorld{}
 	}
-	return world.Result.ExecutionContextID
+
+	w := probeWorld{id: world.Result.ExecutionContextID, key: crand.Text(), mark: crand.Text()}
+	data, ok = h.callWithin(sid, "Runtime.evaluate", map[string]any{
+		cdpExpr:     fmt.Sprintf(`globalThis[%q]=%q`, w.key, w.mark),
+		"contextId": w.id,
+	}, budgetFor(deadline, timeout))
+	var planted struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if !ok || json.Unmarshal(data, &planted) != nil || len(planted.Error) > 0 {
+		return probeWorld{}
+	}
+	return w
 }
 
 // toggleAttrsJS is the ordered list of aria attributes a click flips, shared by
@@ -1449,7 +1726,20 @@ func moveCmd(id int64, sid string, x, y, buttons, modifiers float64) []byte {
 	if modifiers != 0 {
 		params["modifiers"] = modifiers
 	}
+	setButtonForce(params)
 	return dispatchCmd(id, methodMouse, sid, params)
+}
+
+// setButtonForce gives a mouse event that leaves a button down a real mouse's
+// pressure, unless the driver set its own. A release with nothing left held
+// keeps CDP's default 0, which is what a page reads after a real release too.
+func setButtonForce(p map[string]any) {
+	if _, set := p["force"]; set {
+		return
+	}
+	if asString(p[cdpType]) == "mousePressed" || asFloat(p["buttons"]) != 0 {
+		p["force"] = mouseDownForce
+	}
 }
 
 func wheelCmd(id int64, sid string, x, y, dx, dy, modifiers float64) []byte {

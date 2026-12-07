@@ -1,6 +1,6 @@
 # cuttle-stealth-chromium patch #58 - per-GPU WebGL capability table.
 #
-# Source: chromium 154.0.8037.57
+# Source: chromium 158.0.8127.107 (ungoogled-chromium applied)
 #   third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
 #
 # Patches #16 and #49 spoof the GPU's identity strings only, so the numbers
@@ -8,7 +8,9 @@
 # 64 combined texture units. The header-only table cuttle_webgl_caps.h, keyed on
 # the persona's --fingerprint-gpu-renderer, carries the real D3D11 and Apple
 # Metal values. Patch #16 adds it with its first consumer, WebGL1 and the shared
-# helpers; this patch adds the WebGL2 int64 caps (GetInt64Parameter).
+# helpers; this patch adds the WebGL2 int64 caps (GetInt64Parameter). Like
+# #16's helpers it overrides after the stock GetInteger64v, so a spoofed cap
+# costs what the stock read costs.
 #
 # Ported data: fingerprint-chromium 011-gpu-info (BSD-3-Clause, notice kept in
 # the header).
@@ -23,7 +25,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_b
  #include "third_party/blink/renderer/modules/webgl/webgl_active_info.h"
  #include "third_party/blink/renderer/modules/webgl/webgl_buffer.h"
  #include "third_party/blink/renderer/modules/webgl/webgl_fence_sync.h"
-@@ -5060,6 +5061,9 @@
+@@ -5058,6 +5059,9 @@
    GLint64 value = 0;
    if (!isContextLost())
      ContextGL()->GetInteger64v(pname, &value);

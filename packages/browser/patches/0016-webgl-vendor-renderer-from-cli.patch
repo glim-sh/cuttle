@@ -6,7 +6,7 @@
 # included). It skips transparent and flat pixels, so a clear reads back exact.
 # A WebGL2 read into a PIXEL_PACK buffer is not noised.
 #
-# Source: chromium 154.0.8037.57
+# Source: chromium 158.0.8127.107 (ungoogled-chromium applied)
 #   third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
 #   third_party/blink/renderer/modules/webgl/cuttle_webgl_caps.h (new)
 #
@@ -16,6 +16,19 @@
 # extension-gated cases still gate), getShaderPrecisionFormat, and a hide-only
 # extension filter in ExtensionSupportedAndAllowed, the one gate that both
 # getSupportedExtensions and getExtension pass through.
+#
+# 158 ships WEBGL_shader_pixel_local_storage on WebGL2 unflagged, and real
+# Chrome 158 shows it on D3D11 and Metal, so both WebGL2 lists allow it.
+# ANGLE's Vulkan backend reports it on SwiftShader, so it is gettable here. Its
+# two plane-count caps reach GetUnsignedIntParameter, patched like the others.
+#
+# Every spoofed answer still issues the query the stock path would and drops
+# its result: GetString (VERSION, SHADING_LANGUAGE_VERSION, UNMASKED_*), the
+# Get*v in the helpers, GetShaderPrecisionFormat, MaxColorAttachments and
+# MaxDrawBuffers, and the tracker's own Supported() before the extension
+# filter. Stock GetString is a synchronous GPU-process round trip (about 10
+# reads/ms); an answer from memory alone runs 440-7000/ms, which a getParameter
+# timing loop flags.
 #
 # 151 rebase: the previous revision used context-free hunks (@@ -N,0 +M,K @@),
 # which always apply cleanly because there is nothing to match - so they
@@ -41,50 +54,52 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
  #include "base/feature_list.h"
  #include "base/memory/scoped_refptr.h"
  #include "base/metrics/histogram_functions.h"
-@@ -205,6 +210,144 @@
+@@ -207,6 +212,140 @@
  
  namespace {
  
 +struct CuttleGpuPoolEntry {
-+  const char* platform;
++  cuttle::seed::Persona platform;
 +  const char* vendor;
 +  const char* renderer;
 +  const char* gl_version;
 +  const char* shading_language_version;
 +};
 +
++// Row for row the same pool as patch #49's kCuttleWebGpuPool: both draw with
++// Hash("webgl-pool"), so WebGL and WebGPU name one GPU.
 +constexpr CuttleGpuPoolEntry kCuttleGpuPool[] = {
-+    {"windows",
++    {cuttle::seed::Persona::kWindows,
 +     "Google Inc. (Intel)",
 +     "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)",
 +     "WebGL 1.0 (OpenGL ES 2.0 Chromium)",
 +     "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)"},
-+    {"windows",
++    {cuttle::seed::Persona::kWindows,
 +     "Google Inc. (NVIDIA)",
 +     "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002503) Direct3D11 vs_5_0 ps_5_0, D3D11)",
 +     "WebGL 1.0 (OpenGL ES 2.0 Chromium)",
 +     "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)"},
-+    {"windows",
++    {cuttle::seed::Persona::kWindows,
 +     "Google Inc. (AMD)",
 +     "ANGLE (AMD, AMD Radeon RX 7600 Direct3D11 vs_5_0 ps_5_0, D3D11)",
 +     "WebGL 1.0 (OpenGL ES 2.0 Chromium)",
 +     "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)"},
-+    {"macos",
++    {cuttle::seed::Persona::kMacOS,
 +     "Google Inc. (Apple)",
 +     "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
 +     "WebGL 1.0 (OpenGL ES 2.0 Chromium)",
 +     "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)"},
-+    {"linux",
++    {cuttle::seed::Persona::kLinux,
 +     "Google Inc. (Intel)",
 +     "ANGLE (Intel, Mesa Intel(R) UHD Graphics 620 (KBL GT2), OpenGL 4.6 (Core Profile) Mesa 23.2.1)",
 +     "WebGL 1.0 (OpenGL ES 2.0 Chromium)",
 +     "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)"},
-+    {"linux",
++    {cuttle::seed::Persona::kLinux,
 +     "Google Inc. (NVIDIA)",
 +     "ANGLE (NVIDIA Corporation, NVIDIA GeForce RTX 3060/PCIe/SSE2, OpenGL 4.6.0 NVIDIA 550.54.14)",
 +     "WebGL 1.0 (OpenGL ES 2.0 Chromium)",
 +     "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)"},
-+    {"linux",
++    {cuttle::seed::Persona::kLinux,
 +     "Google Inc. (AMD)",
 +     "ANGLE (AMD, AMD Radeon RX 7600 (radeonsi, navi33, LLVM 17.0.6, DRM 3.57, 6.5.0), OpenGL 4.6)",
 +     "WebGL 1.0 (OpenGL ES 2.0 Chromium)",
@@ -94,22 +109,16 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
 +bool CuttleHasFingerprint() {
 +  auto* cl = base::CommandLine::ForCurrentProcess();
 +  return cl->HasSwitch(cuttle::switches::kFingerprint) ||
-+         cl->HasSwitch(cuttle::switches::kFingerprintPlatform) ||
++         cuttle::seed::GetPersona() != cuttle::seed::Persona::kNone ||
 +         cl->HasSwitch(cuttle::switches::kFingerprintGpuVendor) ||
 +         cl->HasSwitch(cuttle::switches::kFingerprintGpuRenderer);
 +}
 +
-+std::string CuttleFingerprintPlatform() {
-+  auto* cl = base::CommandLine::ForCurrentProcess();
-+  std::string platform =
-+      cl->GetSwitchValueASCII(cuttle::switches::kFingerprintPlatform);
-+  if (platform == "macos" || platform == "linux")
-+    return platform;
-+  return "windows";
-+}
-+
 +const CuttleGpuPoolEntry& CuttlePickGpu() {
-+  const std::string platform = CuttleFingerprintPlatform();
++  const auto persona = cuttle::seed::GetPersona();
++  const auto platform = persona == cuttle::seed::Persona::kNone
++                            ? cuttle::seed::Persona::kWindows
++                            : persona;
 +  size_t candidate_count = 0;
 +  for (const auto& entry : kCuttleGpuPool) {
 +    if (platform == entry.platform)
@@ -186,35 +195,41 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
  enum class WebGLANGLEImplementation {
    // These values are persisted to logs. Entries should not be renumbered and
    // numeric values should never be reused.
-@@ -3837,6 +3980,8 @@
-   if (!tracker->Supported(this))
+@@ -3933,6 +4072,8 @@
      return false;
    if (disabled_extensions_.Contains(String(tracker->ExtensionName())))
-+    return false;
-+  if (!cuttle::webgl::ExtensionAllowed(tracker->ExtensionName(), IsWebGL2()))
      return false;
++  if (!cuttle::webgl::ExtensionAllowed(tracker->ExtensionName(), IsWebGL2()))
++    return false;
    return true;
  }
-@@ -4122,6 +4267,9 @@
+ 
+@@ -4217,6 +4358,13 @@
      case GL_SCISSOR_TEST:
        return GetBooleanParameter(script_state, pname);
      case GL_SHADING_LANGUAGE_VERSION:
-+      if (CuttleHasFingerprint())
++      if (CuttleHasFingerprint()) {
++        // The stock query is a synchronous GPU-process round trip; an answer
++        // from memory alone is ~100x faster, which a timing loop detects.
++        ContextGL()->GetString(GL_SHADING_LANGUAGE_VERSION);
 +        return WebGLAny(script_state,
 +                        String(CuttlePickGpu().shading_language_version));
++      }
        return WebGLAny(
            script_state,
            StrCat({"WebGL GLSL ES 1.0 (",
-@@ -4184,6 +4332,8 @@
+@@ -4279,6 +4427,10 @@
      case GL_VENDOR:
        return WebGLAny(script_state, String("WebKit"));
      case GL_VERSION:
-+      if (CuttleHasFingerprint())
++      if (CuttleHasFingerprint()) {
++        ContextGL()->GetString(GL_VERSION);
 +        return WebGLAny(script_state, String(CuttlePickGpu().gl_version));
++      }
        return WebGLAny(
            script_state,
            StrCat({"WebGL 1.0 (", String(ContextGL()->GetString(GL_VERSION)),
-@@ -4198,10 +4348,20 @@
+@@ -4293,28 +4445,51 @@
            GL_INVALID_ENUM, "getParameter",
            "invalid parameter name, OES_standard_derivatives not enabled");
        return ScriptValue::CreateNull(script_state->GetIsolate());
@@ -223,6 +238,10 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
        if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
 -        if (base::FeatureList::IsEnabled(blink::features::kSpoofWebGLInfo))
 -          return WebGLAny(script_state, String(blink::features::kSpoofWebGLRendererParam.Get()));
+-        return WebGLAny(script_state,
+-                        String(ContextGL()->GetString(GL_RENDERER)));
++        // Queried before any spoof, so every answer pays the stock round trip.
++        const GLubyte* gpu_renderer = ContextGL()->GetString(GL_RENDERER);
 +        std::string cuttle_v =
 +            base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
 +                cuttle::switches::kFingerprintGpuRenderer);
@@ -235,10 +254,9 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
 +          if (CuttleNonBlankFeatureParam(feature_v))
 +            return WebGLAny(script_state, String(feature_v.c_str()));
 +        }
-         return WebGLAny(script_state,
-                         String(ContextGL()->GetString(GL_RENDERER)));
++        return WebGLAny(script_state, String(gpu_renderer));
        }
-@@ -4209,10 +4369,21 @@
+       SynthesizeGLError(
            GL_INVALID_ENUM, "getParameter",
            "invalid parameter name, WEBGL_debug_renderer_info not enabled");
        return ScriptValue::CreateNull(script_state->GetIsolate());
@@ -248,6 +266,9 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
        if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
 -        if (base::FeatureList::IsEnabled(blink::features::kSpoofWebGLInfo))
 -          return WebGLAny(script_state, String(blink::features::kSpoofWebGLVendorParam.Get()));
+-        return WebGLAny(script_state,
+-                        String(ContextGL()->GetString(GL_VENDOR)));
++        const GLubyte* gpu_vendor = ContextGL()->GetString(GL_VENDOR);
 +        std::string cuttle_v =
 +            base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
 +                cuttle::switches::kFingerprintGpuVendor);
@@ -260,10 +281,9 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
 +          if (CuttleNonBlankFeatureParam(feature_v))
 +            return WebGLAny(script_state, String(feature_v.c_str()));
 +        }
-         return WebGLAny(script_state,
-                         String(ContextGL()->GetString(GL_VENDOR)));
++        return WebGLAny(script_state, String(gpu_vendor));
        }
-@@ -4220,6 +4391,7 @@
+       SynthesizeGLError(
            GL_INVALID_ENUM, "getParameter",
            "invalid parameter name, WEBGL_debug_renderer_info not enabled");
        return ScriptValue::CreateNull(script_state->GetIsolate());
@@ -271,15 +291,17 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
      case GL_VERTEX_ARRAY_BINDING_OES:  // OES_vertex_array_object
        if (ExtensionEnabled(kOESVertexArrayObjectName) || IsWebGL2()) {
          if (!bound_vertex_array_object_->IsDefaultObject())
-@@ -4283,15 +4455,23 @@
+@@ -4378,15 +4553,27 @@
            "invalid parameter name, WEBGL_blend_func_extended not enabled");
        return ScriptValue::CreateNull(script_state->GetIsolate());
      case GL_MAX_COLOR_ATTACHMENTS_EXT:  // EXT_draw_buffers BEGIN
 -      if (ExtensionEnabled(kWebGLDrawBuffersName) || IsWebGL2())
 +      if (ExtensionEnabled(kWebGLDrawBuffersName) || IsWebGL2()) {
 +        int64_t cuttle_v0, cuttle_v1;
-+        if (cuttle::webgl::LookupCap(pname, &cuttle_v0, &cuttle_v1))
++        if (cuttle::webgl::LookupCap(pname, &cuttle_v0, &cuttle_v1)) {
++          MaxColorAttachments();
 +          return WebGLAny(script_state, static_cast<GLint>(cuttle_v0));
++        }
          return WebGLAny(script_state, MaxColorAttachments());
 +      }
        SynthesizeGLError(
@@ -290,14 +312,16 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
 -      if (ExtensionEnabled(kWebGLDrawBuffersName) || IsWebGL2())
 +      if (ExtensionEnabled(kWebGLDrawBuffersName) || IsWebGL2()) {
 +        int64_t cuttle_v0, cuttle_v1;
-+        if (cuttle::webgl::LookupCap(pname, &cuttle_v0, &cuttle_v1))
++        if (cuttle::webgl::LookupCap(pname, &cuttle_v0, &cuttle_v1)) {
++          MaxDrawBuffers();
 +          return WebGLAny(script_state, static_cast<GLint>(cuttle_v0));
++        }
          return WebGLAny(script_state, MaxDrawBuffers());
 +      }
        SynthesizeGLError(
            GL_INVALID_ENUM, "getParameter",
            "invalid parameter name, WEBGL_draw_buffers not enabled");
-@@ -4514,6 +4694,11 @@
+@@ -4609,6 +4796,11 @@
    GLint precision = 0;
    ContextGL()->GetShaderPrecisionFormat(shader_type, precision_type, range,
                                          &precision);
@@ -309,7 +333,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
    return MakeGarbageCollected<WebGLShaderPrecisionFormat>(range[0], range[1],
                                                            precision);
  }
-@@ -5359,6 +5544,32 @@
+@@ -5456,6 +5648,32 @@
        return;
      }
      ContextGL()->ReadPixels(x, y, width, height, format, type, data);
@@ -342,7 +366,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
    }
  }
  
-@@ -7999,6 +8210,9 @@
+@@ -8042,6 +8260,9 @@
    if (!isContextLost()) {
      ContextGL()->GetFloatv(pname, &value);
    }
@@ -352,7 +376,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
    return WebGLAny(script_state, value);
  }
  
-@@ -8021,6 +8235,9 @@
+@@ -8064,6 +8285,9 @@
          break;
      }
    }
@@ -362,7 +386,17 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
    return WebGLAny(script_state, value);
  }
  
-@@ -8048,6 +8265,11 @@
+@@ -8082,6 +8306,9 @@
+   GLint value = 0;
+   if (!isContextLost())
+     ContextGL()->GetIntegerv(pname, &value);
++  int64_t cuttle_v0, cuttle_v1;
++  if (cuttle::webgl::LookupCap(pname, &cuttle_v0, &cuttle_v1))
++    value = static_cast<GLint>(cuttle_v0);
+   return WebGLAny(script_state, static_cast<unsigned>(value));
+ }
+ 
+@@ -8091,6 +8318,11 @@
    std::array<GLfloat, 4> value = {0};
    if (!isContextLost())
      ContextGL()->GetFloatv(pname, value.data());
@@ -374,7 +408,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
    unsigned length = 0;
    switch (pname) {
      case GL_ALIASED_POINT_SIZE_RANGE:
-@@ -8072,6 +8294,11 @@
+@@ -8115,6 +8347,11 @@
    std::array<GLint, 4> value = {0};
    if (!isContextLost())
      ContextGL()->GetIntegerv(pname, value.data());
@@ -390,7 +424,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/cuttle_webgl_caps.h b/thir
 new file mode 100644
 --- /dev/null
 +++ b/third_party/blink/renderer/modules/webgl/cuttle_webgl_caps.h
-@@ -0,0 +1,374 @@
+@@ -0,0 +1,382 @@
 +// cuttle-stealth-chromium patches #16 and #58 - per-GPU WebGL capability table.
 +//
 +// The D3D11 caps are ported from fingerprint-chromium
@@ -398,7 +432,9 @@ new file mode 100644
 +// real machines; its notice follows. The Metal caps were measured on a real
 +// Apple M1 Max under Chrome 154 and equal that table's M2 and M4 rows.
 +// MIN_PROGRAM_TEXEL_OFFSET and UNIFORM_BUFFER_OFFSET_ALIGNMENT, which it lacks,
-+// come from ANGLE's D3D11 and Metal caps code.
++// come from ANGLE's D3D11 and Metal caps code. The pixel local storage rows
++// were measured on real Chrome 158 (D3D11 on an RTX 4080 SUPER, Metal on the
++// M1 Max) and match ANGLE's derivation for any feature level 11_1+ D3D11 GPU.
 +//
 +// Copyright (c) 2015-2026, The ungoogled-chromium Authors
 +// All rights reserved.
@@ -495,6 +531,10 @@ new file mode 100644
 +    {0x8D6B, {4294967294}, {4294967294}},  // MAX_ELEMENT_INDEX
 +    {0x9111, {0}, {0}},  // MAX_SERVER_WAIT_TIMEOUT
 +    {0x84FD, {2}, {15}},  // MAX_TEXTURE_LOD_BIAS
++    // D3D11 keeps PLS planes in UAVs beside the 8 render targets; Metal and
++    // SwiftShader fetch them from color attachments, so the 8 are shared.
++    {0x96E0, {8}, {8}},  // MAX_PIXEL_LOCAL_STORAGE_PLANES_WEBGL
++    {0x96E1, {16}, {8}},  // MAX_COMBINED_DRAW_BUFFERS_AND_PIXEL_LOCAL_STORAGE_PLANES_WEBGL
 +};
 +
 +// MAX_SAMPLES is the one cap that differs between the tabled D3D11 GPUs.
@@ -583,6 +623,7 @@ new file mode 100644
 +    "WEBGL_multi_draw",
 +    "WEBGL_polygon_mode",
 +    "WEBGL_provoking_vertex",
++    "WEBGL_shader_pixel_local_storage",
 +    "WEBGL_stencil_texturing",
 +};
 +
@@ -664,6 +705,7 @@ new file mode 100644
 +    "WEBGL_polygon_mode",
 +    "WEBGL_provoking_vertex",
 +    "WEBGL_render_shared_exponent",
++    "WEBGL_shader_pixel_local_storage",
 +    "WEBGL_stencil_texturing",
 +};
 +

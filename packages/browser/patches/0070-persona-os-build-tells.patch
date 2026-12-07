@@ -1,0 +1,128 @@
+# cuttle stealth-chromium patch #70 - the gzip OS byte and Blob native line
+# endings follow the persona's platform.
+#
+# Source: chromium 158.0.8127.107 (ungoogled-chromium applied)
+#   third_party/blink/renderer/modules/compression/deflate_transformer.h
+#   third_party/blink/renderer/modules/compression/deflate_transformer.cc
+#   third_party/blink/renderer/platform/wtf/text/line_ending.cc
+#
+# Authored for cuttle, not derived from the clark series.
+#
+# Both are fixed when the binary is compiled, so this Linux build answered as
+# Linux under every persona.
+#
+# gzip. new CompressionStream('gzip') leaves the header to zlib, which writes
+# its build platform's OS_CODE (third_party/zlib/zutil.h) as byte 9: 3 on
+# Linux, 10 on Windows (_WIN32 makes zconf.h define WIN32), 19 on macOS
+# (__APPLE__). The Windows and macOS personas now set that byte through
+# deflateSetHeader with an otherwise default header, so every other byte is
+# unchanged. deflate and deflate-raw have no OS byte.
+#
+# Blob endings. new Blob(['a\nb'], {endings: 'native'}) and the same option on
+# new File normalize to CRLF only in a Windows build (size 4 there, 3
+# elsewhere). The Windows persona now normalizes to CRLF. FormData and form
+# submission use CRLF on every platform and do not change.
+#
+# With no persona, or the Linux persona, both behave as before.
+diff --git a/third_party/blink/renderer/modules/compression/deflate_transformer.h b/third_party/blink/renderer/modules/compression/deflate_transformer.h
+--- a/third_party/blink/renderer/modules/compression/deflate_transformer.h
++++ b/third_party/blink/renderer/modules/compression/deflate_transformer.h
+@@ -50,6 +50,9 @@
+ 
+   z_stream stream_;
+ 
++  // zlib reads this through a pointer when it writes the gzip header.
++  gz_header gzip_header_ = {};
++
+   bool was_flush_called_ = false;
+ 
+   // This buffer size has been experimentally verified to be optimal.
+diff --git a/third_party/blink/renderer/modules/compression/deflate_transformer.cc b/third_party/blink/renderer/modules/compression/deflate_transformer.cc
+--- a/third_party/blink/renderer/modules/compression/deflate_transformer.cc
++++ b/third_party/blink/renderer/modules/compression/deflate_transformer.cc
+@@ -7,9 +7,11 @@
+ #include <algorithm>
+ #include <cstring>
+ #include <limits>
++#include <optional>
+ 
+ #include "base/compiler_specific.h"
+ #include "base/trace_event/typed_macros.h"
++#include "third_party/blink/common/cuttle_seed.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise.h"
+ #include "third_party/blink/renderer/bindings/core/v8/to_v8_traits.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
+@@ -26,6 +28,23 @@
+ 
+ namespace blink {
+ 
++namespace {
++
++// zlib writes its build platform's OS_CODE (zutil.h) as the gzip OS byte: 10
++// on Windows, 19 on macOS, 3 on this Linux build.
++std::optional<int> PersonaGzipOsCode() {
++  const cuttle::seed::Persona persona = cuttle::seed::GetPersona();
++  if (persona == cuttle::seed::Persona::kWindows) {
++    return 10;
++  }
++  if (persona == cuttle::seed::Persona::kMacOS) {
++    return 19;
++  }
++  return std::nullopt;
++}
++
++}  // namespace
++
+ DeflateTransformer::DeflateTransformer(ScriptState* script_state,
+                                        CompressionFormat format,
+                                        int level)
+@@ -44,6 +63,10 @@
+     case CompressionFormat::kGzip:
+       err = deflateInit2(&stream_, level, Z_DEFLATED, kWindowBits + kUseGzip, 8,
+                          Z_DEFAULT_STRATEGY);
++      if (std::optional<int> os = PersonaGzipOsCode(); os && err == Z_OK) {
++        gzip_header_.os = *os;
++        deflateSetHeader(&stream_, &gzip_header_);
++      }
+       break;
+     case CompressionFormat::kDeflateRaw:
+       err = deflateInit2(&stream_, level, Z_DEFLATED, -kWindowBits, 8,
+diff --git a/third_party/blink/renderer/platform/wtf/text/line_ending.cc b/third_party/blink/renderer/platform/wtf/text/line_ending.cc
+--- a/third_party/blink/renderer/platform/wtf/text/line_ending.cc
++++ b/third_party/blink/renderer/platform/wtf/text/line_ending.cc
+@@ -34,6 +34,7 @@
+ #include "base/compiler_specific.h"
+ #include "base/containers/span.h"
+ #include "build/build_config.h"
++#include "third_party/blink/common/cuttle_seed.h"
+ #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
+ #include "third_party/blink/renderer/platform/wtf/text/string_buffer.h"
+ #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
+@@ -130,7 +131,6 @@
+   }
+ }
+ 
+-#if BUILDFLAG(IS_WIN)
+ void InternalNormalizeLineEndingsToCrLf(const std::string& from,
+                                         Vector<uint8_t>& buffer) {
+   size_t new_len = RequiredSizeForCrLf(base::as_byte_span(from));
+@@ -147,7 +147,6 @@
+   NormalizeToCrLf(base::as_byte_span(from),
+                   base::span(buffer).subspan(old_buffer_size));
+ }
+-#endif  // BUILDFLAG(IS_WIN)
+ 
+ }  // namespace
+ 
+@@ -212,6 +211,11 @@
+ #if BUILDFLAG(IS_WIN)
+   InternalNormalizeLineEndingsToCrLf(from, result);
+ #else
++  // Blob endings: "native" is CRLF on Windows, so the Windows persona needs it.
++  if (cuttle::seed::GetPersona() == cuttle::seed::Persona::kWindows) {
++    InternalNormalizeLineEndingsToCrLf(from, result);
++    return;
++  }
+   NormalizeLineEndingsToLf(from, result);
+ #endif
+ }

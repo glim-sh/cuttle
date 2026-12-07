@@ -1,6 +1,6 @@
 # cuttle stealth-chromium patch #63 - system-ui is the persona's system font.
 #
-# Source: chromium 156.0.8078.47
+# Source: chromium 158.0.8127.107 (ungoogled-chromium applied)
 #   third_party/blink/renderer/platform/fonts/font_cache.cc
 #
 # On Linux, system-ui resolves to the GTK default UI font: the browser reads
@@ -33,33 +33,44 @@
 diff --git a/third_party/blink/renderer/platform/fonts/font_cache.cc b/third_party/blink/renderer/platform/fonts/font_cache.cc
 --- a/third_party/blink/renderer/platform/fonts/font_cache.cc
 +++ b/third_party/blink/renderer/platform/fonts/font_cache.cc
-@@ -29,12 +29,17 @@
- 
+@@ -30,11 +30,15 @@
  #include "third_party/blink/renderer/platform/fonts/font_cache.h"
  
-+#include "chrome/common/cuttle_fingerprint_switches.h"
-+
  #include <unicode/uscript.h>
++#include <unicode/utf16.h>
  
++#include <array>
  #include <limits>
  #include <memory>
-+#include <string>
 +#include <string_view>
  
  #include "base/byte_size.h"
-+#include "base/command_line.h"
++#include "base/containers/span.h"
  #include "base/debug/alias.h"
  #include "base/feature_list.h"
  #include "base/notreached.h"
-@@ -67,6 +72,7 @@
+@@ -46,6 +50,7 @@
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
+ #include "skia/ext/font_utils.h"
++#include "third_party/blink/common/cuttle_seed.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/platform/platform.h"
+ #include "third_party/blink/public/platform/web_font_prewarmer.h"
+@@ -67,9 +72,12 @@
  #include "third_party/blink/renderer/platform/json/json_parser.h"
  #include "third_party/blink/renderer/platform/json/json_values.h"
  #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
++#include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 +#include "third_party/blink/renderer/platform/wtf/text/ascii_ctype.h"
  #include "third_party/blink/renderer/platform/wtf/text/atomic_string_hash.h"
  #include "third_party/blink/renderer/platform/wtf/text/code_point_iterator.h"
  #include "third_party/blink/renderer/platform/wtf/text/string_hash.h"
-@@ -138,8 +144,63 @@
++#include "third_party/blink/renderer/platform/wtf/text/unicode_string.h"
+ #include "third_party/blink/renderer/platform/wtf/vector.h"
+ #include "third_party/blink/renderer/platform/wtf/wtf.h"
+ #include "ui/gfx/font_list.h"
+@@ -138,8 +146,68 @@
  }
  
  #if !BUILDFLAG(IS_MAC)
@@ -72,32 +83,38 @@ diff --git a/third_party/blink/renderer/platform/fonts/font_cache.cc b/third_par
 +// The family reduced to its ASCII letters and digits.
 +constexpr std::string_view kCuttleSystemUiKey = "sysuiq7k2";
 +
-+bool IsCuttleMacPersona() {
-+  static const bool is_mac =
-+      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
-+          cuttle::switches::kFingerprintPlatform) == "macos";
-+  return is_mac;
-+}
-+
-+bool IsCuttleWindowsPersona() {
-+  static const bool is_windows =
-+      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
-+          cuttle::switches::kFingerprintPlatform) == "windows";
-+  return is_windows;
-+}
-+
 +// fontconfig matches family, full and PostScript names ignoring case, blanks
 +// and hyphens, so "SYSUI Q7K2" still reaches the face. Fold the request at
 +// least as loosely before comparing.
 +bool IsCuttleSystemUiFace(const AtomicString& family) {
-+  const String folded = family.GetString().FoldCase();
-+  std::string key;
-+  for (wtf_size_t i = 0; i < folded.length(); ++i) {
-+    if (IsAsciiAlphanumeric(folded[i])) {
-+      key.push_back(static_cast<char>(folded[i]));
++  std::string_view remaining = kCuttleSystemUiKey;
++  const auto match = [&remaining](UChar c) {
++    if (!IsAsciiAlphanumeric(c)) return true;
++    if (remaining.empty() || remaining.front() != ToAsciiLower(c)) return false;
++    remaining.remove_prefix(1);
++    return true;
++  };
++  for (wtf_size_t i = 0; i < family.length();) {
++    const UChar c = family[i++];
++    if (IsAscii(c)) {
++      if (!match(c)) return false;
++      continue;
++    }
++    // Full Unicode folding can expand one code point into several ASCII letters.
++    std::array<UChar, 2> input = {c, 0};
++    size_t units = 1;
++    if (U16_IS_LEAD(c) && i < family.length() && U16_IS_TRAIL(family[i])) {
++      input[1] = family[i++];
++      units = 2;
++    }
++    std::array<UChar, 32> folded;
++    const auto length = unicode::FoldCase(base::span(input).first(units), folded);
++    if (!length || *length > folded.size()) return false;
++    for (UChar unit : base::span(folded).first(*length)) {
++      if (!match(unit)) return false;
 +    }
 +  }
-+  return key == kCuttleSystemUiKey;
++  return remaining.empty();
 +}
 +
 +}  // namespace
@@ -108,22 +125,21 @@ diff --git a/third_party/blink/renderer/platform/fonts/font_cache.cc b/third_par
 +  // stand-in on macOS, Segoe UI (which the Windows pack ships by name) on
 +  // Windows. Straight to the cache, since GetFontPlatformData refuses the macOS
 +  // face by name.
-+  const char* persona_family = nullptr;
-+  if (IsCuttleMacPersona()) {
-+    persona_family = kCuttleSystemUiFamily;
-+  } else if (IsCuttleWindowsPersona()) {
-+    persona_family = "Segoe UI";
-+  }
-+  if (persona_family) {
++  const auto persona = cuttle::seed::GetPersona();
++  if (persona == cuttle::seed::Persona::kMacOS ||
++      persona == cuttle::seed::Persona::kWindows) {
++    DEFINE_THREAD_SAFE_STATIC_LOCAL(
++        const AtomicString, persona_family,
++        (persona == cuttle::seed::Persona::kMacOS ? kCuttleSystemUiFamily
++                                                  : "Segoe UI"));
 +    return font_platform_data_cache_.GetOrCreateFontPlatformData(
-+        this, font_description,
-+        FontFaceCreationParams(AtomicString(persona_family)),
++        this, font_description, FontFaceCreationParams(persona_family),
 +        AlternateFontName::kNoAlternate);
 +  }
    const AtomicString& family = FontCache::SystemFontFamily();
  #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA) || \
      BUILDFLAG(IS_IOS)
-@@ -160,9 +221,20 @@
+@@ -160,9 +228,21 @@
    TRACE_EVENT0("fonts", "FontCache::GetFontPlatformData");
  
  #if !BUILDFLAG(IS_MAC)
@@ -132,10 +148,11 @@ diff --git a/third_party/blink/renderer/platform/fonts/font_cache.cc b/third_par
 -    return SystemFontPlatformData(font_description);
 +  if (creation_params.CreationType() == kCreateFontByFamily) {
 +    const AtomicString& family = creation_params.Family();
++    const auto persona = cuttle::seed::GetPersona();
 +    // cuttle-stealth #63: real Mac Chrome resolves BlinkMacSystemFont
 +    // (case-sensitively) to the system font as well; Windows does not know it.
 +    if (family == font_family_names::kSystemUi ||
-+        (IsCuttleMacPersona() &&
++        (persona == cuttle::seed::Persona::kMacOS &&
 +         family == font_family_names::kBlinkMacSystemFont)) {
 +      return SystemFontPlatformData(font_description);
 +    }

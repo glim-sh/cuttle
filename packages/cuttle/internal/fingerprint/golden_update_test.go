@@ -11,8 +11,6 @@ import (
 
 var update = flag.Bool("update", false, "regenerate testdata/golden.json")
 
-const exitIPStub = "203.0.113.7"
-
 // countryLocaleKeyOrder is the emission order of country_locale_map. Go maps
 // serialize with sorted keys, but the golden preserves the original insertion
 // order (which matches the CountryLocaleMap literal), so the order is pinned
@@ -94,8 +92,6 @@ type screenCaseDump struct {
 
 type webrtcCaseDump struct {
 	InputArgs []string `json:"input_args"`
-	Proxy     *string  `json:"proxy"`
-	ExitIP    *string  `json:"exit_ip"`
 	Output    []string `json:"output"`
 }
 
@@ -136,7 +132,6 @@ type goldenDump struct {
 	// bench reads them instead of keeping its own copy - a copy is what let the
 	// bench launch a browser we do not ship.
 	BaseChromeArgs     []string          `json:"base_chrome_args"`
-	ExitIPStub         string            `json:"exit_ip_stub"`
 	CountryLocaleMap   localeMapDump     `json:"country_locale_map"`
 	DefaultStealthArgs []stealthCaseDump `json:"default_stealth_args"`
 	EnsureProxyScheme  []ioCaseDump      `json:"ensure_proxy_scheme"`
@@ -179,7 +174,6 @@ func buildGolden(t *testing.T) []byte {
 
 	dump := goldenDump{
 		BaseChromeArgs:     BaseChromeArgs(),
-		ExitIPStub:         exitIPStub,
 		DefaultStealthArgs: dumpDefaultStealthArgs(),
 		EnsureProxyScheme:  dumpEnsureProxyScheme(),
 		NormalizeSocks:     dumpNormalizeSocks(),
@@ -395,22 +389,15 @@ func dumpForkParityArgs() []forkCaseDump {
 }
 
 func dumpResolveWebrtc() []webrtcCaseDump {
-	cases := []struct {
-		args   []string
-		proxy  *string
-		exitIP *string
-	}{
-		{[]string{"--fingerprint=1", "--no-sandbox"}, new("http://proxy.example:8080"), new(exitIPStub)},
-		{[]string{"--fingerprint-webrtc-ip=auto"}, new("http://proxy.example:8080"), new(exitIPStub)},
-		{[]string{"--fingerprint-webrtc-ip=auto"}, new("socks5://proxy.example:1080"), new(exitIPStub)},
-		{[]string{"--fingerprint-webrtc-ip=auto"}, nil, new(exitIPStub)},
-		{[]string{"--x", "--fingerprint-webrtc-ip=auto"}, new("http://proxy.example:8080"), nil},
+	cases := [][]string{
+		{"--fingerprint=1", "--no-sandbox"},
+		{"--fingerprint-webrtc-ip=auto"},
+		{"--x", "--fingerprint-webrtc-ip=auto"},
+		{"--fingerprint-webrtc-ip=203.0.113.7"},
 	}
 	out := make([]webrtcCaseDump, len(cases))
-	for i, c := range cases {
-		exitIP := deref(c.exitIP)
-		got := ResolveWebRTCArgs(slices.Clone(c.args), deref(c.proxy), func(string) string { return exitIP })
-		out[i] = webrtcCaseDump{InputArgs: c.args, Proxy: c.proxy, ExitIP: c.exitIP, Output: got}
+	for i, args := range cases {
+		out[i] = webrtcCaseDump{InputArgs: args, Output: ResolveWebRTCArgs(slices.Clone(args))}
 	}
 	return out
 }
@@ -470,14 +457,13 @@ func dumpComposeArgv() []composeCaseDump {
 		{new("America/New_York"), new("en-US")},
 	}
 	webrtcs := []string{"none", "auto"}
-	stub := func(string) string { return exitIPStub }
 
 	out := make([]composeCaseDump, 0, len(seeds)*len(proxies)*len(tzLocales)*len(webrtcs))
 	for _, seed := range seeds {
 		for _, proxy := range proxies {
 			for _, tl := range tzLocales {
 				for _, webrtc := range webrtcs {
-					got := composeArgv(seed, proxy, deref(tl.tz), deref(tl.locale), webrtc, stub)
+					got := composeArgv(seed, proxy, deref(tl.tz), deref(tl.locale), webrtc)
 					out = append(out, composeCaseDump{
 						Seed:     seed,
 						Proxy:    proxy,

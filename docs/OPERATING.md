@@ -775,19 +775,24 @@ env var and, like `--idle-timeout`, is fixed for the life of the container.
 
 **Proxy per seed:** pass an authenticated proxy on the connect URL - cuttle strips
 the inline credentials and answers the proxy `407` over CDP, so fork binaries that
-reject inline creds still work. WebRTC shows what Chrome shows without a camera
-grant - a `.local` host candidate and a srflx - with the srflx at the seed's exit
-IP (the proxy's under `geoip` or `webrtc-ip=auto`, the host's own egress for a
-direct seed), and sends no UDP packet from the real interface. Real-time media
-connects only through a TURN server over TCP or TLS, which Chrome dials through
-the proxy; a page's own STUN server can tell the srflx was never asked for. A
-proxied seed whose exit IP does not resolve pins a WebRTC handling policy
-instead, so ICE gathers nothing and WebRTC's own DNS lookups (a TURN hostname)
-fail rather than reach the local resolver. A connection's own `?proxy=` keeps
-the server's default timezone (`CUTTLE_FINGERPRINT_TIMEZONE`, else UTC) unless it
-also passes `geoip=true` or `timezone` and `locale` - set them together so the
-identity is coherent. `CUTTLE_PROXY` sets
-a server-level default for every seed, and its geo follows it without `geoip`.
+reject inline creds still work. A direct seed, a seed on the server default proxy
+and a connection passing `geoip=true` get forced WebRTC unless the connection pins
+its own WebRTC handling policy; a connection passing `webrtc-ip` (any value,
+`auto` included) always does. Forced WebRTC shows what Chrome shows without a
+camera grant - one UDP host candidate named `<uuid>.local` - bound to loopback,
+with STUN, TURN over UDP and ICE-TCP off: the page gathers no srflx and no UDP
+packet leaves the real interface, and a page's own STUN server sees no Binding
+Request where stock Chrome sends some. Real-time media connects only through a
+TURN server over TCP or TLS, which Chrome dials through the proxy. The browser
+keys this on the presence of `--fingerprint-webrtc-ip` alone, so cuttle passes it
+without a value and looks up no exit IP for it. A connection's own `?proxy=`
+without `geoip` or `webrtc-ip` pins a WebRTC handling policy instead, so ICE
+gathers nothing and WebRTC's own DNS lookups (a TURN hostname) fail rather than
+reach the local resolver. A connection's own `?proxy=` keeps the server's default
+timezone (`CUTTLE_FINGERPRINT_TIMEZONE`, else UTC) unless it also passes
+`geoip=true` or `timezone` and `locale` - set them together so the identity is
+coherent. `CUTTLE_PROXY` sets a server-level default for every seed, and its geo
+follows it without `geoip`.
 
 ## Running on a server
 
@@ -829,10 +834,11 @@ profile is durable` / `disposable`), and `GET /` reports `durable_profile`.
 
 **A proxy for a signed-in account:**
 
-- Set it with `-e CUTTLE_PROXY=http://user:pass@host:port`. Timezone, locale and
-  the WebRTC address follow the proxy's exit IP on their own; pin them with
+- Set it with `-e CUTTLE_PROXY=http://user:pass@host:port`. Timezone and locale
+  follow the proxy's exit IP on their own; pin them with
   `CUTTLE_FINGERPRINT_TIMEZONE` / `CUTTLE_FINGERPRINT_LOCALE` only when the exit
-  does not geolocate where it really is.
+  does not geolocate where it really is. With both pinned, a launch makes no
+  exit-IP lookup at all.
 - Keep the exit sticky: one account, one exit region. A login that moves between
   regions reads as a takeover.
 - Never route the browser through a TLS-intercepting proxy (an egress gateway

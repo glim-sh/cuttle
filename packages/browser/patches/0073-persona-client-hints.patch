@@ -1,0 +1,152 @@
+# cuttle stealth-chromium patch #73 - client hints carry the values JS reports.
+#
+# Source: chromium 158.0.8127.107 (ungoogled-chromium applied)
+#   content/browser/client_hints/client_hints.cc
+#   third_party/blink/renderer/core/loader/frame_fetch_context.cc
+#
+# Authored for cuttle, not derived from the clark series.
+#
+# Real Chrome computes each client hint from the number its JS API reports, so
+# a page that sends Accept-CH can compare the echo with navigator.* and
+# devicePixelRatio. Two processes add hints: the browser on navigations
+# (frames, iframes, prefetch), the renderer on subresources (fetch, img,
+# preload). On 156 the wire disagreed with JS in three places that real Chrome
+# 158 agrees on:
+#   - Device-Memory: the host's RAM bucket. Patch #08 now replaces it at the
+#     ApproximatedDeviceMemory seam both processes read; nothing here.
+#   - RTT and Downlink, and ECT whenever the profile is not 4g: the real
+#     network estimator, while patch #51 gives navigator.connection a seeded
+#     profile. Both processes now take the raw rtt, downlink and effective type
+#     from cuttle::seed::Network(), ahead of the estimator and the web holdback
+#     exactly as #51 does, and keep their stock rounding (50 ms and 50 kbps
+#     steps, the caps, the per-host noise).
+#   - DPR on a navigation: the browser multiplied the real display's scale by
+#     the zoom, so the macOS persona's navigation said 1 while JS and
+#     subresources (patches #14, #54) said 2. It now multiplies the persona's
+#     ratio by the same zoom, as window.devicePixelRatio does.
+#
+# Subresource hints equal the JS values for the page's host: the renderer
+# rounds both through one NetworkStateNotifier with one salt. A navigation's
+# RTT and Downlink are the same raw values rounded with the browser's own salt
+# and hash, as in stock Chrome, so near a rounding step a navigation can sit
+# one step from JS, as it can on real Chrome. Without a persona the DPR hint
+# stays the display's (cuttle::seed::DevicePixelRatio() is 0); device memory
+# and the network profile follow JS, which reads the seed either way.
+diff --git a/content/browser/client_hints/client_hints.cc b/content/browser/client_hints/client_hints.cc
+--- a/content/browser/client_hints/client_hints.cc
++++ b/content/browser/client_hints/client_hints.cc
+@@ -51,6 +51,7 @@
+ #include "services/network/public/cpp/permissions_policy/permissions_policy_declaration.h"
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-shared.h"
+ #include "services/network/public/mojom/web_client_hints_types.mojom-shared.h"
++#include "third_party/blink/common/cuttle_seed.h"
+ #include "third_party/blink/public/common/client_hints/client_hints.h"
+ #include "third_party/blink/public/common/client_hints/enabled_client_hints.h"
+ #include "third_party/blink/public/common/device_memory/approximated_device_memory.h"
+@@ -141,6 +142,12 @@
+ }
+ 
+ double GetDeviceScaleFactor() {
++  // cuttle-stealth #73: the persona's ratio, which window.devicePixelRatio
++  // reports in place of the display's (patch #14); the caller adds the zoom.
++  if (const double persona_dpr = cuttle::seed::DevicePixelRatio();
++      persona_dpr != 0) {
++    return persona_dpr;
++  }
+   double device_scale_factor = 1.0;
+   if (display::Screen::Get()) {
+     device_scale_factor =
+@@ -401,6 +408,11 @@
+   } else {
+     http_rtt = net::NetworkQualityEstimatorParams::GetDefaultTypicalHttpRtt(
+         net::EFFECTIVE_CONNECTION_TYPE_UNKNOWN);
++  }
++  // cuttle-stealth #73: navigator.connection.rtt's raw value (patch #51).
++  if (const uint32_t cuttle_rtt = cuttle::seed::Network().rtt_msec;
++      cuttle_rtt > 0) {
++    http_rtt = base::Milliseconds(cuttle_rtt);
+   }
+   SetHeaderToInt(headers, WebClientHintsType::kRtt_DEPRECATED,
+                  RoundRtt(url.GetHost(), http_rtt));
+@@ -427,6 +439,11 @@
+         net::NetworkQualityEstimatorParams::GetDefaultTypicalDownlinkKbps(
+             net::EFFECTIVE_CONNECTION_TYPE_UNKNOWN);
+   }
++  // cuttle-stealth #73: navigator.connection.downlink's raw value (patch #51).
++  if (const double cuttle_mbps = cuttle::seed::Network().downlink_mbps;
++      cuttle_mbps > 0) {
++    downlink_throughput_kbps = base::ClampRound<int32_t>(cuttle_mbps * 1000);
++  }
+ 
+   SetHeaderToDouble(headers, WebClientHintsType::kDownlink_DEPRECATED,
+                     RoundKbpsToMbps(url.GetHost(), downlink_throughput_kbps));
+@@ -449,6 +466,13 @@
+   } else {
+     effective_connection_type =
+         static_cast<int>(net::EFFECTIVE_CONNECTION_TYPE_UNKNOWN);
++  }
++
++  // cuttle-stealth #73: navigator.connection.effectiveType (patch #51), whose
++  // names are the ones this mapping holds.
++  if (const char* cuttle_ect = cuttle::seed::Network().effective_type) {
++    SetHeaderToString(headers, WebClientHintsType::kEct_DEPRECATED, cuttle_ect);
++    return;
+   }
+ 
+   SetHeaderToString(
+diff --git a/third_party/blink/renderer/core/loader/frame_fetch_context.cc b/third_party/blink/renderer/core/loader/frame_fetch_context.cc
+--- a/third_party/blink/renderer/core/loader/frame_fetch_context.cc
++++ b/third_party/blink/renderer/core/loader/frame_fetch_context.cc
+@@ -53,6 +53,7 @@
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
+ #include "services/network/public/mojom/web_client_hints_types.mojom-blink.h"
+ #include "services/network/public/mojom/web_client_hints_types.mojom-shared.h"
++#include "third_party/blink/common/cuttle_seed.h"
+ #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
+ #include "third_party/blink/public/common/client_hints/client_hints.h"
+ #include "third_party/blink/public/common/device_memory/approximated_device_memory.h"
+@@ -694,6 +695,11 @@
+         GetNetworkStateNotifier().GetWebHoldbackHttpRtt();
+     if (!http_rtt) {
+       http_rtt = GetNetworkStateNotifier().HttpRtt();
++    }
++    // cuttle-stealth #73: navigator.connection.rtt's raw value (patch #51).
++    if (const uint32_t cuttle_rtt = cuttle::seed::Network().rtt_msec;
++        cuttle_rtt > 0) {
++      http_rtt = base::Milliseconds(cuttle_rtt);
+     }
+ 
+     uint32_t rtt = GetNetworkStateNotifier().RoundRtt(
+@@ -710,6 +716,11 @@
+     if (!throughput_mbps) {
+       throughput_mbps = GetNetworkStateNotifier().DownlinkThroughputMbps();
+     }
++    // cuttle-stealth #73: navigator.connection.downlink's raw value (#51).
++    if (const double cuttle_mbps = cuttle::seed::Network().downlink_mbps;
++        cuttle_mbps > 0) {
++      throughput_mbps = cuttle_mbps;
++    }
+ 
+     double mbps = GetNetworkStateNotifier().RoundMbps(
+         request.Url().Host().ToString(), throughput_mbps);
+@@ -726,10 +737,16 @@
+       holdback_ect = GetNetworkStateNotifier().EffectiveType();
+     }
+ 
+-    request.SetHttpHeaderField(
+-        http_names::kEct_DEPRECATED,
+-        AtomicString(NetworkStateNotifier::EffectiveConnectionTypeToString(
+-            holdback_ect.value())));
++    // cuttle-stealth #73: navigator.connection.effectiveType (patch #51).
++    if (const char* cuttle_ect = cuttle::seed::Network().effective_type) {
++      request.SetHttpHeaderField(http_names::kEct_DEPRECATED,
++                                 AtomicString(cuttle_ect));
++    } else {
++      request.SetHttpHeaderField(
++          http_names::kEct_DEPRECATED,
++          AtomicString(NetworkStateNotifier::EffectiveConnectionTypeToString(
++              holdback_ect.value())));
++    }
+   }
+ 
+   // Only send User Agent hints if the info is available

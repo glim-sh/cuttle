@@ -1,0 +1,117 @@
+# cuttle stealth-chromium patch #69 - the desktop variations seed's feature
+# defaults in a build that fetches no seed.
+#
+# Source: chromium 158.0.8127.107 (ungoogled-chromium applied)
+#   services/network/public/cpp/features.cc
+#   components/attribution_reporting/features.cc
+#   third_party/blink/common/features.cc
+#   third_party/blink/renderer/platform/runtime_enabled_features.json5
+#
+# Authored for cuttle. Real desktop Chrome receives a variations seed whose
+# deprecation studies switch Topics, Attribution Reporting and Fenced Frames
+# off; ungoogled-chromium fetches no seed, so those keep their compiled
+# defaults, which a page can feature-detect. This flips the defaults to what
+# the seed sets, in the browser features and in Blink's runtime defaults.
+#
+# Studies: TopicsDeprecation, AttributionReportingDeprecation, FencedFramesDeprecation.
+# Re-check their feature lists and Blink runtime defaults at every Chromium bump.
+diff --git a/services/network/public/cpp/features.cc b/services/network/public/cpp/features.cc
+--- a/services/network/public/cpp/features.cc
++++ b/services/network/public/cpp/features.cc
+@@ -416,7 +416,7 @@
+ 
+ // https://github.com/patcg-individual-drafts/topics
+ // Kill switch for the Topics API.
+-BASE_FEATURE(kBrowsingTopics, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kBrowsingTopics, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ 
+ BASE_FEATURE(kIncreaseCookieAccessCacheSize, base::FEATURE_ENABLED_BY_DEFAULT);
+diff --git a/components/attribution_reporting/features.cc b/components/attribution_reporting/features.cc
+--- a/components/attribution_reporting/features.cc
++++ b/components/attribution_reporting/features.cc
+@@ -9,6 +9,6 @@
+ namespace attribution_reporting::features {
+ 
+ // Controls whether the Conversion Measurement API infrastructure is enabled.
+-BASE_FEATURE(kConversionMeasurement, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kConversionMeasurement, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ }  // namespace attribution_reporting::features
+diff --git a/third_party/blink/common/features.cc b/third_party/blink/common/features.cc
+--- a/third_party/blink/common/features.cc
++++ b/third_party/blink/common/features.cc
+@@ -682,23 +682,23 @@
+ // this feature does not automatically expose this element to the web, it only
+ // allows the element to be enabled by the runtime enabled feature, for origin
+ // trials.
+-BASE_FEATURE(kFencedFrames, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kFencedFrames, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // Enable sending event-level reports through reportEvent() in cross-origin
+ // subframes. This requires opt-in both from the cross-origin subframe that is
+ // sending the beacon as well as the document that contains information about
+ // the reportEvent() endpoints.
+ BASE_FEATURE(kFencedFramesCrossOriginEventReporting,
+-             base::FEATURE_ENABLED_BY_DEFAULT);
++             base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // Temporarily un-disable credentials on fenced frame automatic beacons until
+ // third party cookie deprecation.
+ // TODO(crbug.com/1496395): Remove this after 3PCD.
+ BASE_FEATURE(kFencedFramesAutomaticBeaconCredentials,
+-             base::FEATURE_ENABLED_BY_DEFAULT);
++             base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kFencedFramesCrossOriginAutomaticBeaconData,
+-             base::FEATURE_ENABLED_BY_DEFAULT);
++             base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // Controls functionality related to network revocation/local unpartitioned
+ // data access in fenced frames.
+@@ -706,13 +706,13 @@
+              base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kFencedFramesReportEventHeaderChanges,
+-             base::FEATURE_ENABLED_BY_DEFAULT);
++             base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // Enables a bug fix that allows a 'src' allowlist in the |allow| parameter of a
+ // <fencedframe> or <iframe> loaded with a FencedFrameConfig to behave as
+ // expected. See: https://crbug.com/349080952
+ BASE_FEATURE(kFencedFramesSrcPermissionsPolicy,
+-             base::FEATURE_ENABLED_BY_DEFAULT);
++             base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // Use "style" and "json" destinations for CSS and JSON modules.
+ // https://crbug.com/1491336
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -769,7 +769,6 @@
+     },
+     {
+       name: "AttributionReporting",
+-      status: "stable",
+       base_feature: "none",
+       public: true,
+     },
+@@ -3087,10 +3086,6 @@
+       name: "FencedFramesAPIChanges",
+       // Various new IDL attributes on the <fencedframe> element (such as
+       // `config`, `sandbox`, and `allow`).
+-      base_feature_status: "enabled",
+-      copied_from_base_feature_if: "enabled_or_overridden",
+-      status: "stable",
+-
+     },
+     {
+       // Allows fenced frames to access unpartioned data via Shared Storage in
+@@ -6973,7 +6968,6 @@
+       name: "TopicsAPI",
+       base_feature: "none",
+       public: true,
+-      status: "stable",
+     },
+     // This feature allows touch dragging and a context menu to occur
+     // simultaneously, with the assumption that the menu is non-modal.  Without
