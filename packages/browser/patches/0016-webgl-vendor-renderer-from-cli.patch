@@ -17,6 +17,11 @@
 # extension filter in ExtensionSupportedAndAllowed, the one gate that both
 # getSupportedExtensions and getExtension pass through.
 #
+# 158 ships WEBGL_shader_pixel_local_storage on WebGL2 unflagged, and real
+# Chrome 158 shows it on D3D11 and Metal, so both WebGL2 lists allow it.
+# ANGLE's Vulkan backend reports it on SwiftShader, so it is gettable here. Its
+# two plane-count caps reach GetUnsignedIntParameter, patched like the others.
+#
 # Every spoofed answer still issues the query the stock path would and drops
 # its result: GetString (VERSION, SHADING_LANGUAGE_VERSION, UNMASKED_*), the
 # Get*v in the helpers, GetShaderPrecisionFormat, MaxColorAttachments and
@@ -49,7 +54,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
  #include "base/feature_list.h"
  #include "base/memory/scoped_refptr.h"
  #include "base/metrics/histogram_functions.h"
-@@ -206,6 +211,144 @@
+@@ -206,7 +211,145 @@
  unsigned WebGLRenderingContextBase::max_active_webgl_contexts_on_worker_ = 0;
  
  namespace {
@@ -126,7 +131,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
 +  }
 +  if (candidate_count == 0)
 +    return kCuttleGpuPool[0];
-+
+ 
 +  size_t pick =
 +      static_cast<size_t>(cuttle::seed::Hash("webgl-pool") % candidate_count);
 +  for (const auto& entry : kCuttleGpuPool) {
@@ -191,9 +196,10 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
 +    }
 +  }
 +}
- 
++
  enum class WebGLANGLEImplementation {
    // These values are persisted to logs. Entries should not be renumbered and
+   // numeric values should never be reused.
 @@ -3933,6 +4076,8 @@
      return false;
    if (disabled_extensions_.Contains(String(tracker->ExtensionName())))
@@ -385,7 +391,17 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
    return WebGLAny(script_state, value);
  }
  
-@@ -8091,6 +8319,11 @@
+@@ -8082,6 +8310,9 @@
+   GLint value = 0;
+   if (!isContextLost())
+     ContextGL()->GetIntegerv(pname, &value);
++  int64_t cuttle_v0, cuttle_v1;
++  if (cuttle::webgl::LookupCap(pname, &cuttle_v0, &cuttle_v1))
++    value = static_cast<GLint>(cuttle_v0);
+   return WebGLAny(script_state, static_cast<unsigned>(value));
+ }
+ 
+@@ -8091,6 +8322,11 @@
    std::array<GLfloat, 4> value = {0};
    if (!isContextLost())
      ContextGL()->GetFloatv(pname, value.data());
@@ -397,7 +413,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
    unsigned length = 0;
    switch (pname) {
      case GL_ALIASED_POINT_SIZE_RANGE:
-@@ -8115,6 +8348,11 @@
+@@ -8115,6 +8351,11 @@
    std::array<GLint, 4> value = {0};
    if (!isContextLost())
      ContextGL()->GetIntegerv(pname, value.data());
@@ -413,7 +429,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/cuttle_webgl_caps.h b/thir
 new file mode 100644
 --- /dev/null
 +++ b/third_party/blink/renderer/modules/webgl/cuttle_webgl_caps.h
-@@ -0,0 +1,374 @@
+@@ -0,0 +1,382 @@
 +// cuttle-stealth-chromium patches #16 and #58 - per-GPU WebGL capability table.
 +//
 +// The D3D11 caps are ported from fingerprint-chromium
@@ -421,7 +437,9 @@ new file mode 100644
 +// real machines; its notice follows. The Metal caps were measured on a real
 +// Apple M1 Max under Chrome 154 and equal that table's M2 and M4 rows.
 +// MIN_PROGRAM_TEXEL_OFFSET and UNIFORM_BUFFER_OFFSET_ALIGNMENT, which it lacks,
-+// come from ANGLE's D3D11 and Metal caps code.
++// come from ANGLE's D3D11 and Metal caps code. The pixel local storage rows
++// were measured on real Chrome 158 (D3D11 on an RTX 4080 SUPER, Metal on the
++// M1 Max) and match ANGLE's derivation for any feature level 11_1+ D3D11 GPU.
 +//
 +// Copyright (c) 2015-2026, The ungoogled-chromium Authors
 +// All rights reserved.
@@ -518,6 +536,10 @@ new file mode 100644
 +    {0x8D6B, {4294967294}, {4294967294}},  // MAX_ELEMENT_INDEX
 +    {0x9111, {0}, {0}},  // MAX_SERVER_WAIT_TIMEOUT
 +    {0x84FD, {2}, {15}},  // MAX_TEXTURE_LOD_BIAS
++    // D3D11 keeps PLS planes in UAVs beside the 8 render targets; Metal and
++    // SwiftShader fetch them from color attachments, so the 8 are shared.
++    {0x96E0, {8}, {8}},  // MAX_PIXEL_LOCAL_STORAGE_PLANES_WEBGL
++    {0x96E1, {16}, {8}},  // MAX_COMBINED_DRAW_BUFFERS_AND_PIXEL_LOCAL_STORAGE_PLANES_WEBGL
 +};
 +
 +// MAX_SAMPLES is the one cap that differs between the tabled D3D11 GPUs.
@@ -606,6 +628,7 @@ new file mode 100644
 +    "WEBGL_multi_draw",
 +    "WEBGL_polygon_mode",
 +    "WEBGL_provoking_vertex",
++    "WEBGL_shader_pixel_local_storage",
 +    "WEBGL_stencil_texturing",
 +};
 +
@@ -687,6 +710,7 @@ new file mode 100644
 +    "WEBGL_polygon_mode",
 +    "WEBGL_provoking_vertex",
 +    "WEBGL_render_shared_exponent",
++    "WEBGL_shader_pixel_local_storage",
 +    "WEBGL_stencil_texturing",
 +};
 +
