@@ -1,5 +1,5 @@
 # cuttle-stealth-chromium patch #60 - WebGPU never exposes a software adapter
-# under a persona, nor a Linux canvas format under a desktop persona.
+# under a persona, nor a Linux canvas format unless the persona is Linux.
 #
 # Source: chromium 158.0.8127.107 (ungoogled-chromium applied)
 #   third_party/blink/renderer/modules/webgpu/gpu.cc
@@ -68,12 +68,13 @@ diff --git a/third_party/blink/renderer/modules/webgpu/gpu.cc b/third_party/blin
  
      // Note: requestAdapter never rejects, but we print a console warning if
      // there are error messages.
-@@ -397,6 +418,12 @@
+@@ -397,6 +418,13 @@
  }
  
  V8GPUTextureFormat GPU::getPreferredCanvasFormat() {
-+  // Both persona platforms prefer BGRA; only Linux and Android report RGBA.
-+  // The swap chain keeps the real format through GetPreferredCanvasFormat().
++  // Real Chrome prefers BGRA on Windows and macOS and RGBA only on Linux and
++  // Android, so every persona but Linux reports BGRA. The swap chain keeps the
++  // real format through GetPreferredCanvasFormat().
 +  if (CuttleHasPersona() &&
 +      cuttle::seed::GetPersona() != cuttle::seed::Persona::kLinux) {
 +    return FromDawnEnum(wgpu::TextureFormat::BGRA8Unorm);

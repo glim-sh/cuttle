@@ -68,14 +68,14 @@ diff --git a/third_party/blink/renderer/modules/peerconnection/peer_connection_d
  #include "base/feature_list.h"
  #include "base/functional/bind.h"
  #include "base/functional/callback.h"
-@@ -37,6 +38,7 @@
- #include "base/types/pass_key.h"
- #include "base/unguessable_token.h"
- #include "build/build_config.h"
-+#include "chrome/common/cuttle_fingerprint_switches.h"
- #include "components/webrtc/thread_wrapper.h"
- #include "media/base/media_permission.h"
- #include "media/media_buildflags.h"
+@@ -51,6 +52,7 @@
+ #include "services/network/public/cpp/ip_address_space_util.h"
+ #include "services/network/public/mojom/ip_address_space.mojom-shared.h"
+ #include "third_party/abseil-cpp/absl/functional/any_invocable.h"
++#include "third_party/blink/common/cuttle_fingerprint_switches.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/common/peerconnection/webrtc_ip_handling_policy.h"
+ #include "third_party/blink/public/mojom/peerconnection/webrtc_ip_handling_policy.mojom-blink.h"
 @@ -1125,6 +1127,14 @@
      }
    }
@@ -208,21 +208,21 @@ diff --git a/third_party/blink/renderer/platform/p2p/ipc_socket_factory.cc b/thi
        state_(kIsUninitialized),
        send_bytes_available_(kDefaultMaximumInFlightBytes),
        max_in_flight_bytes_(kDefaultMaximumInFlightBytes),
-@@ -447,6 +472,14 @@
-     case kIsOpen:
-       // Continue sending the packet.
+@@ -449,6 +474,14 @@
        break;
-+  }
-+
+   }
+ 
 +  if (local_ice_ && (address.ipaddr() != local_ice_->ip ||
 +                     !local_ice_->ports.contains(address.port()))) {
 +    if (options.last_packet_in_batch) {
 +      client_->FlushBatch();
 +    }
 +    return base::checked_cast<int>(data_size);
-   }
- 
++  }
++
    if (data_size == 0) {
+     NOTREACHED();
+   }
 @@ -503,9 +536,16 @@
    return base::checked_cast<int>(data_size);
  }
