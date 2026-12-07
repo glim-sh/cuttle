@@ -390,6 +390,27 @@ func TestHumanizeDragIsExactAndPressured(t *testing.T) {
 	}
 }
 
+// TestHumanizeHeldMoveBackReturnsToPress: a held move away from an aimed press
+// and back to its driver point ends where the press landed, so the release
+// there comes up at a point the pointer really reached.
+func TestHumanizeHeldMoveBackReturnsToPress(t *testing.T) {
+	away := `{"id":4,"method":"Input.dispatchMouseEvent","params":{"type":"mouseMoved","x":300,"y":260,"buttons":1}}`
+	back := `{"id":5,"method":"Input.dispatchMouseEvent","params":{"type":"mouseMoved","x":125,"y":220,"buttons":1}}`
+	h := &clickHarness{frames: []string{driverPress, away, back, driverRelease}}
+	h.run(t)
+
+	px, py := h.pressAt(t)
+	assertOffCentre(t, px, py)
+	moves := h.mouseOfType("mouseMoved")
+	if end := moves[len(moves)-1]; end["x"] != px || end["y"] != py {
+		t.Fatalf("held move back ended at (%v,%v), want the press point (%v,%v)", end["x"], end["y"], px, py)
+	}
+	releases := h.mouseOfType("mouseReleased")
+	if len(releases) != 1 || releases[0]["x"] != px || releases[0]["y"] != py {
+		t.Fatalf("release %v, want one at the press point (%v,%v)", releases, px, py)
+	}
+}
+
 // TestHumanizeSettleGateRetriesWhileMoving: while the target's box keeps moving
 // the gate re-samples (backoff) instead of pressing immediately, then presses
 // once the box comes to rest.

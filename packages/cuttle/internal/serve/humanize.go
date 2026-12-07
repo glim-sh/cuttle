@@ -454,7 +454,7 @@ type humanizer struct {
 
 	// cursor + last-click state, touched only by the client->browser goroutine.
 	curX, curY               float64
-	lastClickX, lastClickY   float64 // humanized point a press landed on, reused by its release
+	lastClickX, lastClickY   float64 // humanized point a press landed on; a held move or release at the press point goes there
 	lastPressCX, lastPressCY float64 // the driver's ORIGINAL press coords, to tell a click from a drag
 	haveClick                bool
 
@@ -532,10 +532,14 @@ func (h *humanizer) handleMouse(msg, params map[string]any, sid string) bool {
 		// Replace the instant teleport with a curved, paced trajectory, then
 		// answer the driver's command ourselves - the browser never sees the
 		// original single move, only our sequence. A move with a button held is a
-		// drag, whose path the driver means exactly, so only a free move is aimed.
+		// drag, whose path the driver means exactly, so only a free move is aimed;
+		// a held move back at the press point returns to where the press landed.
 		tx, ty := x, y
-		if buttons == 0 {
+		switch {
+		case buttons == 0:
 			tx, ty = h.aimAt(sid, x, y)
+		case h.atPress(x, y):
+			tx, ty = h.lastClickX, h.lastClickY
 		}
 		h.emitMove(h.curX, h.curY, tx, ty, sid, buttons, modifiers)
 		h.curX, h.curY = tx, ty
@@ -586,7 +590,7 @@ func (h *humanizer) handleMouse(msg, params map[string]any, sid string) bool {
 		// human moment first. A release whose coords differ from the press is a
 		// drag - forward it verbatim rather than snap it to the press point.
 		px, py := x, y
-		isClick := h.haveClick && math.Hypot(x-h.lastPressCX, y-h.lastPressCY) < 2
+		isClick := h.atPress(x, y)
 		isLeftClick := isClick && asString(params["button"]) == "left"
 		if isClick {
 			px, py = h.lastClickX, h.lastClickY
@@ -627,6 +631,12 @@ func (h *humanizer) handleMouse(msg, params map[string]any, sid string) bool {
 	default:
 		return false
 	}
+}
+
+// atPress reports whether the driver's (x,y) is the held press's own point,
+// within the 2px that still makes a release there a click rather than a drag.
+func (h *humanizer) atPress(x, y float64) bool {
+	return h.haveClick && math.Hypot(x-h.lastPressCX, y-h.lastPressCY) < 2
 }
 
 // handleKey paces a driver key event with human timing and, occasionally,
