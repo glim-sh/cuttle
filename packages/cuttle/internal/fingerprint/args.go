@@ -189,9 +189,7 @@ func BuildArgs(in BuildArgsInput) []string {
 		seen.set("--fingerprint-timezone", "--fingerprint-timezone="+in.Timezone)
 	}
 	if in.Locale != "" {
-		for _, key := range []string{"--lang", "--fingerprint-locale"} {
-			seen.set(key, key+"="+in.Locale)
-		}
+		seen.set("--fingerprint-locale", "--fingerprint-locale="+in.Locale)
 	}
 
 	if len(in.ExtensionPaths) > 0 {

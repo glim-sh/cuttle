@@ -122,7 +122,7 @@ if not PREFS.exists() and not MERGING:
 # whose geo resolves, direct or proxied, which turns on patch 0057's forced mode
 # (one .local host candidate, STUN off, TURN over TCP/TLS only). The same geo
 # gives the persona its zone and locale, which BuildArgs emits as
-# --fingerprint-timezone, --lang and --fingerprint-locale. The golden stops
+# --fingerprint-timezone and --fingerprint-locale. The golden stops
 # short of the geo and cannot carry any of them, so production_args() appends
 # them: a documentation-range IP stands in for the egress so none lands in a
 # checkpoint, and probes.PERSONA_TIMEZONE with en-US for the geo.
@@ -224,7 +224,7 @@ def production_args() -> list[str]:
         sys.exit(f"ERROR: could not compose {ARCH} argv from {GOLDEN}")
     parts.append([f"--fingerprint-webrtc-ip={WEBRTC_IP}",
                   f"--fingerprint-timezone={probes.PERSONA_TIMEZONE}",
-                  f"--lang={PERSONA_LOCALE}", f"--fingerprint-locale={PERSONA_LOCALE}"])
+                  f"--fingerprint-locale={PERSONA_LOCALE}"])
     merged: dict[str, str] = {}
     for group in parts:
         for arg in group:
