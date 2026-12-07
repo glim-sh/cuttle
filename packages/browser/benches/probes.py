@@ -13,9 +13,11 @@ every probe there. `conn` is either script's CDP client; only `cmd(method,
 params)` and `eval(expr, await_promise)` are used.
 
 Nothing identifying is recorded: ports are rewritten to the origin labels A and
-B, and WebRTC addresses are reduced to a class unless they are documentation
-addresses (which is what the smoke passes as a fake exit IP). Both scripts pass
-what they read off detector pages through `scrub` for the same reason.
+B, WebRTC addresses are reduced to a class unless they are documentation
+addresses (which is what the smoke passes as a fake exit IP), and realref.py
+writes the reference host's time zone as <host-zone> (detect.py's is the
+persona's). Both scripts pass what they read off detector pages through `scrub`
+for the same reason.
 """
 from __future__ import annotations
 

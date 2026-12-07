@@ -8911,12 +8911,12 @@
             "size": 48
           },
           "last_modified": {
-            "date": "Mon Dec 07 2026 15:53:16 GMT+0000 (Western European Standard Time)",
+            "date": "Mon Dec 07 2026 15:53:16 GMT+0000 (<host-zone>)",
             "gapMinutes": 0,
             "lastModified": "12/07/2026 15:53:16",
             "offsetMinutes": 0,
-            "temporal": "Europe/Lisbon",
-            "timeZone": "Europe/Lisbon"
+            "temporal": "<host-zone>",
+            "timeZone": "<host-zone>"
           },
           "last_modified_tz_override": {
             "date": "Mon Dec 07 2026 10:53:25 GMT-0500 (Eastern Standard Time)",
@@ -8939,7 +8939,7 @@
             "number": "en-US",
             "numberString": "1,234,567.891",
             "requiredMessage": "Please fill out this field.",
-            "timeZone": "Europe/Lisbon"
+            "timeZone": "<host-zone>"
           },
           "locale_override": {
             "collator": "de-DE",
@@ -8954,7 +8954,7 @@
             "number": "de-DE",
             "numberString": "1.234.567,891",
             "requiredMessage": "Please fill out this field.",
-            "timeZone": "Europe/Lisbon"
+            "timeZone": "<host-zone>"
           },
           "math": {
             "binary": {
@@ -16096,7 +16096,7 @@
               "hardwareConcurrency": 10,
               "languages": "[\"en-US\",\"en\"]",
               "platform": "MacIntel",
-              "timeZone": "Europe/Lisbon",
+              "timeZone": "<host-zone>",
               "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
               "userAgentData": "[[{\"brand\":\"Chromium\",\"version\":\"158\"},{\"brand\":\"Not.A/Brand\",\"version\":\"24\"},{\"brand\":\"Google Chrome\",\"version\":\"158\"}],false,\"macOS\"]",
               "webGLRenderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Max, Unspecified Version)",
@@ -25016,12 +25016,12 @@
             "size": 48
           },
           "last_modified": {
-            "date": "Mon Dec 07 2026 15:37:01 GMT+0000 (Western European Standard Time)",
+            "date": "Mon Dec 07 2026 15:37:01 GMT+0000 (<host-zone>)",
             "gapMinutes": 0,
             "lastModified": "12/07/2026 15:37:01",
             "offsetMinutes": 0,
-            "temporal": "Europe/Lisbon",
-            "timeZone": "Europe/Lisbon"
+            "temporal": "<host-zone>",
+            "timeZone": "<host-zone>"
           },
           "last_modified_tz_override": {
             "date": "Mon Dec 07 2026 10:37:07 GMT-0500 (Eastern Standard Time)",
@@ -25044,7 +25044,7 @@
             "number": "en-US",
             "numberString": "1,234,567.891",
             "requiredMessage": "Please fill out this field.",
-            "timeZone": "Europe/Lisbon"
+            "timeZone": "<host-zone>"
           },
           "locale_override": {
             "collator": "de-DE",
@@ -25059,7 +25059,7 @@
             "number": "de-DE",
             "numberString": "1.234.567,891",
             "requiredMessage": "Please fill out this field.",
-            "timeZone": "Europe/Lisbon"
+            "timeZone": "<host-zone>"
           },
           "math": {
             "binary": {
@@ -32190,7 +32190,7 @@
               "hardwareConcurrency": 16,
               "languages": "[\"en-US\",\"en\"]",
               "platform": "Win32",
-              "timeZone": "Europe/Lisbon",
+              "timeZone": "<host-zone>",
               "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
               "userAgentData": "[[{\"brand\":\"Chromium\",\"version\":\"158\"},{\"brand\":\"Not.A/Brand\",\"version\":\"24\"},{\"brand\":\"Google Chrome\",\"version\":\"158\"}],false,\"Windows\"]",
               "webGLRenderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4080 SUPER (0x00002702) Direct3D11 vs_5_0 ps_5_0, D3D11)",

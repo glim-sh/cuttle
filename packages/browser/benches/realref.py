@@ -23,6 +23,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import socket
 import struct
 import subprocess
@@ -122,6 +123,29 @@ def open_isolated(c: Conn, url: str) -> int:
     return world["result"]["executionContextId"]
 
 
+def hide_host_zone(metrics: dict, zone: str | None) -> dict:
+    """metrics with the host's time zone relabelled <host-zone>.
+
+    posture.json is public and the zone places the reference machine. The
+    checkpoint compares only offsets and whether the zones a page reads agree,
+    which the label keeps.
+    """
+    def label(v):
+        if isinstance(v, str):
+            return "<host-zone>" if v == zone else v
+        if isinstance(v, list):
+            return [label(x) for x in v]
+        if isinstance(v, dict):
+            return {k: label(x) for k, x in v.items()}
+        return v
+    out = label(metrics)
+    lm = out.get("probes", {}).get("last_modified")
+    if isinstance(lm, dict) and isinstance(lm.get("date"), str):
+        # Date's toString ends in the zone's long name, in parentheses.
+        lm["date"] = re.sub(r"\([^()]*\)$", "(<host-zone>)", lm["date"])
+    return out
+
+
 def main() -> int:
     out = None
     if "--json" in sys.argv:
@@ -169,6 +193,7 @@ def main() -> int:
         " mmRes: matchMedia(`(resolution: ${devicePixelRatio}dppx)`).matches,"
         " heapLimitGB: (performance.memory ? +(performance.memory.jsHeapSizeLimit/1073741824).toFixed(2) : null)})"))
 
+    zone = c.eval("Intl.DateTimeFormat().resolvedOptions().timeZone", False)
     metrics["probes"] = probes.run(c)
 
     c.cmd("Page.navigate", {"url": "https://abrahamjuliot.github.io/creepjs/"})
@@ -221,6 +246,7 @@ def main() -> int:
         metrics["botstop"] = {"error": f"{type(e).__name__}: {probes.scrub(str(e))}"}
 
     proc.terminate()
+    metrics = hide_host_zone(metrics, zone)
     print(json.dumps(metrics, indent=2, sort_keys=True))
     if out:
         Path(out).write_text(json.dumps(metrics, indent=2, sort_keys=True) + "\n")
