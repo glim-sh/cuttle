@@ -35,8 +35,12 @@ enum class Persona { kNone, kWindows, kMacOS, kLinux };
 // kNone when the switch is absent or names no known persona.
 Persona GetPersona();
 
-// Returns the seed string set via --fingerprint, or, when that is unset or
-// empty, the one this process drew at random (see SeedString()).
+// Internal switch through which patch #50 hands every renderer the browser's
+// random draw when --fingerprint has no value, so all processes share a seed.
+inline constexpr char kBrowserSeedSwitch[] = "cuttle-browser-seed";
+
+// Returns the seed string set via --fingerprint, else the browser process's
+// random draw (kBrowserSeedSwitch in a renderer).
 std::string Get();
 
 // Deterministic 64-bit hash of (seed, key). `key` is a per-vector
@@ -54,7 +58,8 @@ const T& Pick(const T (&choices)[N], std::string_view key) {
 // navigator.hardwareConcurrency — one of {4, 6, 8, 12, 16}.
 uint32_t HardwareConcurrency();
 
-// navigator.deviceMemory — one of {4.0, 8.0}.
+// navigator.deviceMemory: --fingerprint-device-memory, else one of
+// {16.0, 32.0}. Patch #64 derives the persona heap limit from it.
 double DeviceMemoryGB();
 
 // screen.width × screen.height — one of a small list of common pairs:

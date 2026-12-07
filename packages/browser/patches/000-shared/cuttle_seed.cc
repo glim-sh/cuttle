@@ -31,14 +31,16 @@ constexpr uint64_t kKey[2] = {
 };
 
 // Memoized: Hash() runs on hot paths (canvas, audio, WebGL noise), and the
-// command line is immutable after process start. Patch #50 forwards the
-// browser's draw for an explicitly empty --fingerprint. When the switch is
-// absent, each process draws independently.
+// command line is immutable after process start. Without a --fingerprint value
+// only the browser draws: patch #50 passes its draw to every renderer in
+// kBrowserSeedSwitch, so an out-of-process iframe agrees with its top frame.
 const std::string& SeedString() {
   static const base::NoDestructor<std::string> kSeed([] {
-    std::string seed =
-        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
-            cuttle::switches::kFingerprint);
+    const auto* cl = base::CommandLine::ForCurrentProcess();
+    std::string seed = cl->GetSwitchValueASCII(cuttle::switches::kFingerprint);
+    if (seed.empty()) {
+      seed = cl->GetSwitchValueASCII(kBrowserSeedSwitch);
+    }
     return seed.empty() ? base::NumberToString(base::RandUint64()) : seed;
   }());
   return *kSeed;
@@ -161,7 +163,9 @@ double DeviceMemoryGB() {
       return v;
     }
   }
-  static constexpr double kChoices[] = {4.0, 8.0};
+  // Current desktops report 16 or 32 under that 2..32 GiB clamp, and the
+  // daemon's machine tables claim the same.
+  static constexpr double kChoices[] = {16.0, 32.0};
   return Pick(kChoices, "devmem");
 }
 
