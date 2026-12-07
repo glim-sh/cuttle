@@ -97,9 +97,10 @@ const (
 	clickHoldSigma = 0.35
 
 	queryTimeout = 2 * time.Second // bound on one probe round-trip
-	// aimTimeout bounds one aim probe. The aim is optional - any miss presses the
-	// driver's exact point - so a slow page costs a click a quarter second, not
-	// the 2s a settle-gate probe may take.
+	// aimTimeout bounds one aim probe. The aim is optional - an unanswered first
+	// probe presses the driver's exact point, an unanswered re-check keeps the
+	// aim - so a slow page costs a click a quarter second, not the 2s a
+	// settle-gate probe may take.
 	aimTimeout = 250 * time.Millisecond
 	// worldTimeout bounds the two setup calls that build a session's isolated
 	// world. They are not the gate itself, and they are sequential
@@ -278,7 +279,7 @@ func planMouseMove(rng *rand.Rand, fromX, fromY, toX, toY float64) []mouseEvent 
 		events = append(events, mouseEvent{x: bx + tx, y: by + ty, dt: dt})
 	}
 	// Pin the last sample to the exact target so tremor never leaves the cursor
-	// a pixel off where the driver asked to click.
+	// a pixel off the move's target, where the press lands.
 	events[len(events)-1] = mouseEvent{x: toX, y: toY, dt: events[len(events)-1].dt}
 
 	// Occasional overshoot then correction: land a few px past, settle back.

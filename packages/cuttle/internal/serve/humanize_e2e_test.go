@@ -308,7 +308,11 @@ func TestE2EHumanizedClickTogglesRealWidget(t *testing.T) {
 	}
 	// The clicks that opened the widget pressed the trigger itself: each must sit
 	// more than 1px off its centre and carry a held mouse's pressure.
-	var downs []struct{ DX, DY, P float64 }
+	var downs []struct {
+		DX float64 `json:"dx"`
+		DY float64 `json:"dy"`
+		P  float64 `json:"p"`
+	}
 	if err := json.Unmarshal([]byte(c.evalString(t, sid, "JSON.stringify(window.downs)")), &downs); err != nil {
 		t.Fatalf("read pointerdowns: %v", err)
 	}

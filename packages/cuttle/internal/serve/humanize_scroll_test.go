@@ -57,7 +57,7 @@ func TestPlanScrollFitsBudget(t *testing.T) {
 			total += e.dt
 		}
 		if total > scrollBudget || total < scrollBudget*9/10 {
-			t.Fatalf("seed %d: 100 notches paced over %v, want just under the %v budget", seed, total, scrollBudget)
+			t.Fatalf("seed %d: %d notches paced over %v, want just under the %v budget", seed, scrollMaxNotches, total, scrollBudget)
 		}
 	}
 }
@@ -68,9 +68,7 @@ func TestPlanScrollStrokes(t *testing.T) {
 	for seed := range uint64(20) {
 		evs := planScroll(newTestRNG(seed), 0, 2000, wheelNotchWindowsPx)
 		var quick, pauses int
-		var total time.Duration
 		for _, e := range evs[1:] {
-			total += e.dt
 			switch {
 			case e.dt < 90*time.Millisecond:
 				quick++
@@ -80,9 +78,6 @@ func TestPlanScrollStrokes(t *testing.T) {
 		}
 		if quick < len(evs)/2 || pauses < 2 {
 			t.Fatalf("seed %d: %d quick gaps and %d pauses over %d notches, want mostly quick with a few pauses", seed, quick, pauses, len(evs))
-		}
-		if total > 5*time.Second {
-			t.Fatalf("seed %d: 20 notches took %v", seed, total)
 		}
 	}
 }

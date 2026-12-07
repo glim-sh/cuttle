@@ -262,15 +262,19 @@ func (h *clickHarness) run(t *testing.T) {
 	}
 }
 
-// assertOffCentre fails unless (x,y) lies inside targetBox, off its edges, and
-// more than 1px from its centre (125,220), where a detector flags the click.
-func assertOffCentre(t *testing.T, what string, x, y float64) {
+// assertOffCentre fails unless the press at (x,y) lies inside targetBox, the
+// aim's inset off its edges, and more than 1px from its centre, where a
+// detector flags the click.
+func assertOffCentre(t *testing.T, x, y float64) {
 	t.Helper()
-	if x < 100 || x > 150 || y < 200 || y > 240 {
-		t.Fatalf("%s at (%v,%v), outside the target box 100..150 x 200..240", what, x, y)
+	left, top := targetBox["left"].(float64), targetBox["top"].(float64)
+	w, h := targetBox["width"].(float64), targetBox["height"].(float64)
+	ix, iy := math.Min(aimInsetPx, w/4), math.Min(aimInsetPx, h/4)
+	if x < left+ix || x > left+w-ix || y < top+iy || y > top+h-iy {
+		t.Fatalf("press at (%v,%v), outside the target box %v less its %vx%v inset", x, y, targetBox, ix, iy)
 	}
-	if math.Abs(x-125) <= 1 && math.Abs(y-220) <= 1 {
-		t.Fatalf("%s at (%v,%v), within 1px of the target's centre", what, x, y)
+	if math.Abs(x-(left+w/2)) <= 1 && math.Abs(y-(top+h/2)) <= 1 {
+		t.Fatalf("press at (%v,%v), within 1px of the target's centre", x, y)
 	}
 }
 
@@ -290,7 +294,7 @@ func TestHumanizePressesOffCentre(t *testing.T) {
 	}
 	px, _ := presses[0]["x"].(float64)
 	py, _ := presses[0]["y"].(float64)
-	assertOffCentre(t, "press", px, py)
+	assertOffCentre(t, px, py)
 	if presses[0]["clickCount"].(float64) != 1 || presses[0]["button"] != "left" {
 		t.Fatalf("press lost button/clickCount: %v", presses[0])
 	}
@@ -325,7 +329,7 @@ func TestHumanizeMoveThenPressKeepsAim(t *testing.T) {
 	if last["x"] != press["x"] || last["y"] != press["y"] {
 		t.Fatalf("press at (%v,%v) but the approach ended at (%v,%v)", press["x"], press["y"], last["x"], last["y"])
 	}
-	assertOffCentre(t, "press", press["x"].(float64), press["y"].(float64))
+	assertOffCentre(t, press["x"].(float64), press["y"].(float64))
 	h.mu.Lock()
 	aims := h.boxCalls
 	h.mu.Unlock()
@@ -548,40 +552,33 @@ func TestHumanizeAimKeepsAimWhenRecheckUnanswered(t *testing.T) {
 	if last["x"] != press["x"] || last["y"] != press["y"] {
 		t.Fatalf("press at (%v,%v) but the approach ended at (%v,%v)", press["x"], press["y"], last["x"], last["y"])
 	}
-	assertOffCentre(t, "press", press["x"].(float64), press["y"].(float64))
+	assertOffCentre(t, press["x"].(float64), press["y"].(float64))
 	if boxes != 1 {
 		t.Fatalf("aimed %d times, want once (an unanswered re-check keeps the aim)", boxes)
 	}
 }
 
 // TestHumanizeAimAvoidsNestedControl: the target is a list row centred on the
-// driver's point with a "Remove" button nested 20-40px right of centre. The page
-// answers like aimHitExpr does - a point over the button hits a different
-// interactive element than the centre - and the press never lands on the button.
+// driver's point with a "Remove" button nested in it. The page answers like
+// aimHitExpr does when the wide draw lands on the button - a different
+// interactive element than the centre - and the press takes the tight draw.
 func TestHumanizeAimAvoidsNestedControl(t *testing.T) {
-	onButton := func(p [2]float64) bool { return p[0] >= 145 && p[0] <= 165 && p[1] >= 210 && p[1] <= 230 }
-	var offered atomic.Int32
+	var tight atomic.Pointer[[2]float64]
 	h := &clickHarness{
 		boxFn: func(int) map[string]any {
 			return map[string]any{"left": 0.0, "top": 200.0, "width": 250.0, "height": 40.0}
 		},
 		hitFn: func(_ int, pts [][2]float64) map[string]any {
-			for i, p := range pts {
-				if !onButton(p) {
-					return map[string]any{"i": float64(i)}
-				}
-				offered.Add(1)
-			}
-			return map[string]any{"i": -1.0}
+			tight.Store(&pts[1])
+			return map[string]any{"i": 1.0}
 		},
 	}
 	h.run(t)
-	px, py := h.pressAt(t)
-	if onButton([2]float64{px, py}) {
-		t.Fatalf("press at (%v,%v) landed on the nested button", px, py)
+	want := tight.Load()
+	if want == nil {
+		t.Fatal("the press offered no aim draws")
 	}
-	if px < 0 || px > 250 || py < 200 || py > 240 {
-		t.Fatalf("press at (%v,%v), outside the row", px, py)
+	if px, py := h.pressAt(t); px != want[0] || py != want[1] {
+		t.Fatalf("press at (%v,%v), want the tight draw %v", px, py, *want)
 	}
-	t.Logf("aim draws offered on the button: %d", offered.Load())
 }
