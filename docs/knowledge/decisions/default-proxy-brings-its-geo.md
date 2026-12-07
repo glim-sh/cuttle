@@ -1,10 +1,10 @@
 ---
 type: Decision
 title: The default proxy brings its geo; a connection's own proxy opts in
-description: A browser launched on the server default proxy (--proxy / CUTTLE_PROXY, a context's proxy) resolves timezone, locale and WebRTC address from the exit IP unasked, while a connection's own ?proxy= keeps geoip=true as an explicit opt-in.
+description: A browser launched on the server default proxy (--proxy / CUTTLE_PROXY, a context's proxy) resolves timezone and locale from the exit IP unasked, while a connection's own ?proxy= keeps geoip=true as an explicit opt-in.
 tags: [serve, proxy, geoip, timezone, identity]
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: "2026-10-26T18:25:00+00:00" }
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-07T20:07:49Z" }
 sources:
   - id: pr
     resource: https://github.com/glim-sh/cuttle/pull/132
@@ -15,6 +15,9 @@ sources:
   - id: test
     resource: /packages/cuttle/internal/serve/pool_test.go
     title: TestDefaultProxyResolvesGeo
+  - id: skip
+    resource: /packages/cuttle/internal/serve/pool_test.go
+    title: TestPinnedGeoSkipsExitIPLookup
   - id: readme
     resource: /README.md
     title: README, contexts - "geoip follows it automatically"
@@ -32,7 +35,7 @@ When the proxy a browser launches with came from the server default - the
 `--proxy` flag or `CUTTLE_PROXY`, which is how a context's `proxy` and the Helm
 chart's `proxy` reach the daemon - cuttle resolves its geo exactly as if the
 connection had passed `geoip=true`: timezone and locale from the exit IP unless
-pinned, and the exit IP as the WebRTC address.[^pool][^test] A proxy a
+pinned, and the forced WebRTC a direct seed gets.[^pool][^test] A proxy a
 connection supplies itself with `?proxy=` keeps geoip as the caller's
 opt-in.[^ops]
 
@@ -57,16 +60,18 @@ it.[^ops]
 
 # Cost accepted
 
-Every launch on the default proxy now pays an uncached exit-IP lookup through
-the proxy (plus a GeoIP database lookup when timezone or locale is unpinned)
-before Chrome starts. On a working proxy that is one round trip next to a cold
-Chrome start; a proxy that blackholes the echo services costs the echo timeouts
-per launch, which is accepted because such a proxy leaves the browser unusable
-anyway.[^pool]
+A launch on the default proxy with timezone or locale unpinned pays an uncached
+exit-IP lookup through the proxy plus a GeoIP database lookup before Chrome
+starts. On a working proxy that is one round trip next to a cold Chrome start; a
+proxy that blackholes the echo services costs the echo timeouts per launch,
+which is accepted because such a proxy leaves the browser unusable anyway. With
+both pinned the launch looks nothing up: forced WebRTC is a switch without an
+address, so it needs no exit IP.[^pool][^skip]
 
 [^pr]: fix(serve): resolve geo for the server default proxy
 [^pool]: getOrLaunch geo switch
 [^test]: TestDefaultProxyResolvesGeo
+[^skip]: TestPinnedGeoSkipsExitIPLookup
 [^readme]: README, contexts - "geoip follows it automatically"
 [^helm]: Helm values, proxy - "geoip auto-follows it"
 [^ops]: OPERATING.md, Pool mode and Running on a server

@@ -12,7 +12,6 @@ import (
 )
 
 type goldenFile struct {
-	ExitIPStub         string            `json:"exit_ip_stub"`
 	CountryLocaleMap   map[string]string `json:"country_locale_map"`
 	DefaultStealthArgs []struct {
 		Arch   string   `json:"arch"`
@@ -29,8 +28,6 @@ type goldenFile struct {
 	} `json:"normalize_socks"`
 	ResolveWebrtc []struct {
 		InputArgs []string `json:"input_args"`
-		Proxy     *string  `json:"proxy"`
-		ExitIP    *string  `json:"exit_ip"`
 		Output    []string `json:"output"`
 	} `json:"resolve_webrtc"`
 	BuildArgs []struct {
@@ -157,17 +154,9 @@ func TestNormalizeSocksParity(t *testing.T) {
 func TestResolveWebRTCArgsParity(t *testing.T) {
 	g := loadGolden(t)
 	for _, c := range g.ResolveWebrtc {
-		proxy := ""
-		if c.Proxy != nil {
-			proxy = *c.Proxy
-		}
-		exitIP := ""
-		if c.ExitIP != nil {
-			exitIP = *c.ExitIP
-		}
-		got := ResolveWebRTCArgs(slices.Clone(c.InputArgs), proxy, func(string) string { return exitIP })
+		got := ResolveWebRTCArgs(slices.Clone(c.InputArgs))
 		if !slices.Equal(got, c.Output) {
-			t.Errorf("ResolveWebRTCArgs(%q, %q) = %q, want %q", c.InputArgs, proxy, got, c.Output)
+			t.Errorf("ResolveWebRTCArgs(%q) = %q, want %q", c.InputArgs, got, c.Output)
 		}
 	}
 }
@@ -506,9 +495,8 @@ func parseInt(t *testing.T, s string) int {
 func TestComposeArgvParity(t *testing.T) {
 	pinLinux(t)
 	g := loadGolden(t)
-	stub := func(string) string { return g.ExitIPStub }
 	for i, c := range g.ComposeArgv {
-		got := composeArgv(c.Seed, c.Proxy, deref(c.Timezone), deref(c.Locale), c.Webrtc, stub)
+		got := composeArgv(c.Seed, c.Proxy, deref(c.Timezone), deref(c.Locale), c.Webrtc)
 		if !slices.Equal(got, c.Output) {
 			t.Errorf("compose[%d] seed=%v proxy=%v tz=%v loc=%v webrtc=%s:\n got %q\nwant %q",
 				i, c.Seed, c.Proxy, c.Timezone, c.Locale, c.Webrtc, got, c.Output)
@@ -543,7 +531,7 @@ func TestForkParityArgsParity(t *testing.T) {
 
 // composeArgv drives proxy + WebRTC through BuildArgs using only the ported
 // primitives, so the full argv is exercised for the golden snapshot.
-func composeArgv(seed, proxy *string, timezone, locale, webrtc string, exitIP func(string) string) []string {
+func composeArgv(seed, proxy *string, timezone, locale, webrtc string) []string {
 	var extra []string
 	if seed != nil {
 		extra = append(extra, "--fingerprint="+*seed)
@@ -555,7 +543,7 @@ func composeArgv(seed, proxy *string, timezone, locale, webrtc string, exitIP fu
 	if webrtc == "auto" {
 		extra = append(extra, "--fingerprint-webrtc-ip=auto")
 	}
-	extra = ResolveWebRTCArgs(extra, deref(proxy), exitIP)
+	extra = ResolveWebRTCArgs(extra)
 	return BuildArgs(BuildArgsInput{StealthArgs: true, ExtraArgs: extra, Timezone: timezone, Locale: locale, Headless: true})
 }
 

@@ -8,7 +8,6 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -170,10 +169,6 @@ type chromePool struct {
 	directGeoUntil time.Time
 	directGeoTZ    string
 	directGeoLoc   string
-	directGeoIP    string
-	// directGeoIPOnly marks an entry resolved without the geo DB (see
-	// directEgressGeo).
-	directGeoIPOnly bool
 }
 
 func newChromePool(cfg serveConfig, binary string, globalArgs []string, l launcher, geo fingerprint.GeoResolver) *chromePool {
@@ -507,36 +502,28 @@ func (p *chromePool) getOrLaunch(_ context.Context, req connectRequest) (*chrome
 	}
 
 	// A connection that pins its own WebRTC policy wants real ICE (media), which
-	// the forced IP would replace, so it gets neither the derived IP nor ours.
-	// The policy flags are appended AFTER req.extraArgs and BuildArgs is
+	// forced mode would replace, so it gets neither the forced switch nor our
+	// policy. The policy flags are appended AFTER req.extraArgs and BuildArgs is
 	// last-writer-wins, so without this guard cuttle would silently override the
 	// caller.
 	pinsPolicy := slices.ContainsFunc(req.extraArgs, func(a string) bool {
 		return strings.HasPrefix(a, "--webrtc-ip-handling-policy") ||
 			strings.HasPrefix(a, "--force-webrtc-ip-handling-policy")
 	})
-	// =auto is not a pin: with no proxy ResolveWebRTCArgs drops it, so a direct
-	// seed still needs the egress IP.
-	pinsWebRTCIP := slices.ContainsFunc(req.extraArgs, func(a string) bool {
-		return strings.HasPrefix(a, "--fingerprint-webrtc-ip") && a != "--fingerprint-webrtc-ip=auto"
-	})
 
-	var exitIP string
-	switch {
 	// The server default proxy (--proxy / CUTTLE_PROXY, a context's proxy) has no
 	// connection to ask for geoip, so its geo follows it unasked: UTC on a proxied
 	// exit is a geo-vs-timezone tell. A connection's own ?proxy= opts in.
-	case proxy != "" && (req.geoip || req.proxy == ""):
-		timezone, locale, exitIP = p.resolveGeo(proxy, timezone, locale)
-	case proxy == "" && (timezone == "" || (!pinsPolicy && !pinsWebRTCIP)):
-		// The egress IP feeds the direct seed's --fingerprint-webrtc-ip below,
-		// whose presence turns on forced WebRTC. Without a pinned timezone the
-		// seed would otherwise inherit clark's UTC default, and UTC on a
-		// residential/datacenter IP is an obvious geo-vs-timezone mismatch, so the
-		// egress geo fills it.
-		var tz, loc string
-		tz, loc, exitIP = p.directEgressGeo(timezone != "")
-		if timezone == "" && tz != "" {
+	followsProxyGeo := proxy != "" && (req.geoip || req.proxy == "")
+	switch {
+	case followsProxyGeo:
+		timezone, locale = p.resolveGeo(proxy, timezone, locale)
+	case proxy == "" && timezone == "":
+		// Without a pinned timezone the seed would inherit clark's UTC default,
+		// and UTC on a residential/datacenter IP is an obvious geo-vs-timezone
+		// mismatch, so the egress geo fills it.
+		tz, loc := p.directEgressGeo()
+		if tz != "" {
 			timezone = tz
 			if locale == "" {
 				locale = fingerprint.EnglishContentLocale(loc)
@@ -568,30 +555,21 @@ func (p *chromePool) getOrLaunch(_ context.Context, req connectRequest) (*chrome
 		fpExtra = append(fpExtra, "--proxy-server="+fingerprint.NormalizeSocksStringURL(stripped))
 	}
 
-	// resolveGeo above already resolved the exit IP over the network; reuse it for
-	// --fingerprint-webrtc-ip=auto instead of letting ResolveWebRTCArgs hit the
-	// echo services a second time on the launch path.
-	webrtcResolver := p.exitIPForWebRTC
-	if exitIP != "" {
-		webrtcResolver = func(string) string { return exitIP }
+	// --fingerprint-webrtc-ip turns on forced WebRTC by its presence (patch 0057
+	// never reads the value): one loopback <uuid>.local host candidate, no STUN,
+	// TURN only over TCP or TLS through the proxy. It overrides any handling
+	// policy. A direct seed and a seed whose geo follows its proxy get it; a
+	// client's own switch stands, whatever its value.
+	fpExtra = fingerprint.ResolveWebRTCArgs(fpExtra)
+	if (proxy == "" || followsProxyGeo) && !pinsPolicy && !forcesWebRTC(fpExtra) {
+		fpExtra = append(fpExtra, "--fingerprint-webrtc-ip")
 	}
-	fpExtra = fingerprint.ResolveWebRTCArgs(fpExtra, proxy, webrtcResolver)
-	if exitIP != "" && !pinsPolicy && !slices.ContainsFunc(fpExtra, func(a string) bool {
-		return strings.HasPrefix(a, "--fingerprint-webrtc-ip")
-	}) {
-		fpExtra = append(fpExtra, "--fingerprint-webrtc-ip="+exitIP)
-	}
-	// A forced WebRTC IP (patch 0057 reads only the flag's presence) gives the
-	// page one UDP host candidate named <uuid>.local, bound to loopback, turns
-	// off STUN, TURN over UDP and ICE-TCP, and lets TURN over TCP or TLS dial
-	// through the proxy. It overrides any handling policy, so the policy flags
-	// would be redundant.
-	// Without one, a proxied seed's ICE would enumerate the container's real
+	// Without it, a proxied seed's ICE would enumerate the container's real
 	// interfaces and STUN a srflx from the real egress, contradicting the
 	// proxy-derived geo, so the policy fails closed to zero candidates. The
 	// policy still lets WebRTC resolve a TURN hostname through the system
 	// resolver, outside the proxy, so that lookup is failed too.
-	if proxy != "" && !pinsPolicy && !forcesWebRTCIP(fpExtra) {
+	if proxy != "" && !pinsPolicy && !forcesWebRTC(fpExtra) {
 		fpExtra = append(
 			fpExtra,
 			"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
@@ -1139,22 +1117,14 @@ func (p *chromePool) status() map[string]any {
 	}
 }
 
-// resolveGeo mirrors maybe_resolve_geoip: when both tz and locale are explicit,
-// only the exit IP is resolved (for WebRTC); otherwise tz/locale are filled from
-// the egress geo. The credentialed proxy is used so the egress IP is the proxy's
-// exit IP.
-func (p *chromePool) resolveGeo(proxy, timezone, locale string) (string, string, string) {
-	proxyURL := fingerprint.EnsureProxyScheme(proxy)
+// resolveGeo mirrors maybe_resolve_geoip: an unpinned timezone or locale is
+// filled from the egress geo, and with both pinned there is nothing to look up.
+// The credentialed proxy is used so the egress IP is the proxy's exit IP.
+func (p *chromePool) resolveGeo(proxy, timezone, locale string) (string, string) {
 	if timezone != "" && locale != "" {
-		exitIP := ""
-		if p.geo.ExitIP != nil {
-			if ip, err := p.geo.ExitIP(proxyURL); err == nil {
-				exitIP = ip
-			}
-		}
-		return timezone, locale, exitIP
+		return timezone, locale
 	}
-	geoTZ, geoLocale, exitIP := p.geo.ResolveProxyGeoWithIP(proxyURL)
+	geoTZ, geoLocale := p.geo.ResolveProxyGeo(fingerprint.EnsureProxyScheme(proxy))
 	if timezone == "" {
 		timezone = geoTZ
 	}
@@ -1163,7 +1133,7 @@ func (p *chromePool) resolveGeo(proxy, timezone, locale string) (string, string,
 		// would have (see EnglishContentLocale).
 		locale = fingerprint.EnglishContentLocale(geoLocale)
 	}
-	return timezone, locale, exitIP
+	return timezone, locale
 }
 
 const (
@@ -1171,58 +1141,32 @@ const (
 	directGeoFailTTL = time.Minute
 )
 
-// directEgressGeo resolves and caches the direct-egress timezone, locale and IP
-// so a no-proxy seed reports a timezone coherent with its real IP rather than
-// clark's UTC default, and gets the --fingerprint-webrtc-ip that turns on forced
-// WebRTC. A failed lookup returns empty (clark keeps UTC and no forced WebRTC
-// flag is passed) and is cached briefly so an offline host does not pay the
-// echo timeouts on every launch. ipOnly (a pinned timezone) skips the geo DB,
-// which may download on first use, and its result never serves a seed that
-// needs the timezone.
-func (p *chromePool) directEgressGeo(ipOnly bool) (string, string, string) {
+// directEgressGeo resolves and caches the direct-egress timezone and locale so
+// a no-proxy seed reports a timezone coherent with its real IP rather than
+// clark's UTC default. A failed lookup returns empty (clark keeps UTC) and is
+// cached briefly so an offline host does not pay the echo timeouts on every
+// launch.
+func (p *chromePool) directEgressGeo() (string, string) {
 	p.directGeoMu.Lock()
 	defer p.directGeoMu.Unlock()
-	if time.Now().Before(p.directGeoUntil) && (ipOnly || !p.directGeoIPOnly) {
-		return p.directGeoTZ, p.directGeoLoc, p.directGeoIP
+	if time.Now().Before(p.directGeoUntil) {
+		return p.directGeoTZ, p.directGeoLoc
 	}
-	var tz, loc, ip string
-	if ipOnly {
-		ip = p.exitIPForWebRTC("")
-	} else {
-		tz, loc, ip = p.geo.ResolveProxyGeoWithIP("")
-	}
+	tz, loc := p.geo.ResolveProxyGeo("")
 	ttl := directGeoTTL
-	if ip == "" || (!ipOnly && tz == "") {
+	if tz == "" {
 		ttl = directGeoFailTTL
 	}
-	p.directGeoTZ, p.directGeoLoc, p.directGeoIP = tz, loc, ip
-	p.directGeoIPOnly, p.directGeoUntil = ipOnly, time.Now().Add(ttl)
-	return tz, loc, ip
+	p.directGeoTZ, p.directGeoLoc, p.directGeoUntil = tz, loc, time.Now().Add(ttl)
+	return tz, loc
 }
 
-// forcesWebRTCIP reports whether the final --fingerprint-webrtc-ip (Chrome
-// reads the last occurrence) is an IP the binary will accept.
-func forcesWebRTCIP(args []string) bool {
-	const prefix = "--fingerprint-webrtc-ip="
-	for _, a := range slices.Backward(args) {
-		if v, ok := strings.CutPrefix(a, prefix); ok {
-			// The binary's IPFromString rejects a zoned IPv6 address.
-			addr, err := netip.ParseAddr(v)
-			return err == nil && addr.Zone() == ""
-		}
-	}
-	return false
-}
-
-func (p *chromePool) exitIPForWebRTC(proxyURL string) string {
-	if p.geo.ExitIP == nil {
-		return ""
-	}
-	ip, err := p.geo.ExitIP(proxyURL)
-	if err != nil {
-		return ""
-	}
-	return ip
+// forcesWebRTC reports whether args carry --fingerprint-webrtc-ip, with or
+// without a value: the binary checks only that the switch is present.
+func forcesWebRTC(args []string) bool {
+	return slices.ContainsFunc(args, func(a string) bool {
+		return a == "--fingerprint-webrtc-ip" || strings.HasPrefix(a, "--fingerprint-webrtc-ip=")
+	})
 }
 
 // seedProfileDefaults ensures the seed's launch-time profile defaults: it seeds

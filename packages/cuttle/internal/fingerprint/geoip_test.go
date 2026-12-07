@@ -11,56 +11,62 @@ const testExitIP = "203.0.113.7"
 
 var errNoRoute = errors.New("no route")
 
-func TestResolveProxyGeoWithIPNilExitIP(t *testing.T) {
+func TestResolveProxyGeoNilExitIP(t *testing.T) {
 	// The default-seed direct-egress path and the test harness both use a zero
 	// GeoResolver (nil ExitIP); it must degrade to empty, not panic.
-	tz, locale, ip := GeoResolver{}.ResolveProxyGeoWithIP("")
-	if tz != "" || locale != "" || ip != "" {
-		t.Errorf("got (%q,%q,%q), want all empty", tz, locale, ip)
+	tz, locale := GeoResolver{}.ResolveProxyGeo("")
+	if tz != "" || locale != "" {
+		t.Errorf("got (%q,%q), want both empty", tz, locale)
 	}
 }
 
-func TestResolveProxyGeoWithIPDegrades(t *testing.T) {
+func TestResolveProxyGeoDegrades(t *testing.T) {
+	echoFails := func(string) (string, error) { return "", errNoRoute }
+	echoOK := func(string) (string, error) { return testExitIP, nil }
 	tests := []struct {
 		name        string
 		exitIP      ExitIPFunc
-		dbPath      func() string
+		dbPath      string
 		resolveHost func(string) string
-		wantTZ      string
-		wantLocale  string
-		wantIP      string
+		wantDB      bool // an IP reached the geo DB lookup
 	}{
 		{
 			name:        "echo and host resolution both fail yields nothing",
-			exitIP:      func(string) (string, error) { return "", errNoRoute },
+			exitIP:      echoFails,
 			resolveHost: func(string) string { return "" },
 		},
 		{
 			name:        "echo failure falls back to proxy host resolution",
-			exitIP:      func(string) (string, error) { return "", errNoRoute },
+			exitIP:      echoFails,
 			resolveHost: func(string) string { return testExitIP },
-			dbPath:      func() string { return "" },
-			wantIP:      testExitIP,
+			wantDB:      true,
 		},
 		{
-			name:   "no db degrades to exit-ip only",
-			exitIP: func(string) (string, error) { return testExitIP, nil },
-			dbPath: func() string { return "" },
-			wantIP: testExitIP,
+			name:   "no db degrades to empty",
+			exitIP: echoOK,
+			wantDB: true,
 		},
 		{
-			name:   "missing db file degrades to exit-ip only",
-			exitIP: func(string) (string, error) { return testExitIP, nil },
-			dbPath: func() string { return "testdata/does-not-exist.mmdb" },
-			wantIP: testExitIP,
+			name:   "missing db file degrades to empty",
+			exitIP: echoOK,
+			dbPath: "testdata/does-not-exist.mmdb",
+			wantDB: true,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			r := GeoResolver{ExitIP: tt.exitIP, DBPath: tt.dbPath, ResolveHost: tt.resolveHost}
-			tz, locale, ip := r.ResolveProxyGeoWithIP("http://proxy.example:8080")
-			if tz != tt.wantTZ || locale != tt.wantLocale || ip != tt.wantIP {
-				t.Errorf("got (%q,%q,%q), want (%q,%q,%q)", tz, locale, ip, tt.wantTZ, tt.wantLocale, tt.wantIP)
+			dbLookedUp := false
+			r := GeoResolver{
+				ExitIP:      tt.exitIP,
+				DBPath:      func() string { dbLookedUp = true; return tt.dbPath },
+				ResolveHost: tt.resolveHost,
+			}
+			tz, locale := r.ResolveProxyGeo("http://proxy.example:8080")
+			if tz != "" || locale != "" {
+				t.Errorf("got (%q,%q), want both empty", tz, locale)
+			}
+			if dbLookedUp != tt.wantDB {
+				t.Errorf("geo DB looked up=%v, want %v", dbLookedUp, tt.wantDB)
 			}
 		})
 	}
