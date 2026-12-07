@@ -22,10 +22,11 @@ build/
   build-linux.sh    runs in-container: sync, apply patches, gn gen, ninja, package
   run-build.sh      docker driver on the Hetzner host (persistent /work volume)
   regen-patch.sh    regenerate a patch from base + edited files, prove it round-trips
+  check-series.sh   apply the whole series to the clean files it touches (no build host)
 hetzner/
   cloud-init.yaml   installs docker, mounts the cache volume at /work
   provision.sh      hcloud: create volume + server (idempotent, warm-cache safe)
-  teardown.sh       hcloud: delete server, KEEP volume
+  teardown.sh       hcloud: power off, snapshot, protect the snapshot, delete server
 benches/
   detect.py         posture run: our binary vs the external detectors
   realref.py        the same measurements against REAL Chrome, for the baseline
@@ -43,7 +44,9 @@ versions.env        single source of version truth
 ## Build (on the Hetzner box)
 
 ```bash
-# 1. Restore the builder from the warm-cache snapshot (label purpose=cuttle-browser-build).
+# 1. Restore the builder from the warm-cache snapshot (label purpose=cuttle-browser-build)
+#    only once the series is final and passes build/check-series.sh locally (see
+#    "Patch-series contract"): the server bills by the hour from creation.
 #    The snapshot came from a ccx63's 960 GB root disk, so only ccx63 or larger fits.
 export HCLOUD_TOKEN=...                      # never stored in-repo
 hcloud server create --name cuttle-builder --type ccx63 --location nbg1 \
@@ -58,11 +61,11 @@ BROWSER_STAGE=build TARGET_CPU=x64   packages/browser/build/run-build.sh backgro
 BROWSER_STAGE=build TARGET_CPU=arm64 packages/browser/build/run-build.sh background   # macOS persona
 # artifacts + shas land in /work/dist/stealth-chromium-linux-<cpu>.tar.gz
 
-# 3. Keep the warm tree: power off, snapshot, then DELETE the server - Hetzner
-#    bills a powered-off server in full.
-hcloud server poweroff cuttle-builder
-hcloud server create-image cuttle-builder --type snapshot --label purpose=cuttle-browser-build
-hcloud server delete cuttle-builder
+# 3. As soon as the artifacts (and any gate run on the box) are off it, keep the
+#    warm tree and stop billing: power off, snapshot labelled with the Chromium
+#    version, protect the snapshot, then DELETE the server (Hetzner bills a
+#    powered-off server in full). Delete the previous snapshot once this one builds.
+packages/browser/hetzner/teardown.sh
 ```
 
 `prep` does every write to the shared tree (source sync, both patch series,
@@ -736,6 +739,14 @@ times in a row. Generate hunks mechanically with `build/regen-patch.sh <patch>
 patch's header comment), applies them to a copy of the base with `git apply`,
 `cmp`s the result against the edited files, reverses it back to the base, and
 prints the identifiers added and dropped against the committed version.
+
+**Patch work does not need the build host.** `build/check-series.sh <patches>
+<clean-src>` applies the whole series in build order to a copy of the clean
+files it touches and prints OK or FAIL per patch. Once per Chromium version,
+on the build host after prep, export those files from a clean tree with
+`SPARSE_OUT=src-<version>-sparse.tgz` (under a megabyte) and keep the tarball
+locally: it is both the series check's `<clean-src>` and the base tree for
+`regen-patch.sh`. Restore the build host only when the series is final.
 
 **A clean apply proves nothing about a context-free insertion.** A hunk written
 `@@ -192,0 +197,94 @@` carries no context lines at all. `patch` inserts it
