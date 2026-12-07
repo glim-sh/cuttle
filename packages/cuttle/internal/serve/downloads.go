@@ -1,7 +1,11 @@
 package serve
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -10,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -23,12 +28,18 @@ func downloadsDir(inst *chromeInstance) string {
 	return filepath.Join(inst.userDataDir, downloadsDirName)
 }
 
+// seedDownloadsDir is <dataDir>/<seedKey>/Downloads: the cwd of a driver bound
+// to that seed - a `cuttle --seed` exec or the seed's Playwright MCP child - and
+// so where the driver's own output lands.
+func seedDownloadsDir(dataDir, seedKey string) string {
+	return filepath.Join(dataDir, seedKey, downloadsDirName)
+}
+
 // driverDownloadsDir is the reserved seed's download dir under dataDir: the cwd
-// `cuttle pw` execs the bundled driver in, whatever seed the browser runs under
-// (pool mode's default seed, an --ephemeral profile), so it is where the
-// driver's own output lands.
+// an unseeded `cuttle pw` execs the bundled driver in, whatever seed the browser
+// runs under (pool mode's default seed, an --ephemeral profile).
 func driverDownloadsDir(dataDir string) string {
-	return filepath.Join(dataDir, reservedSeed, downloadsDirName)
+	return seedDownloadsDir(dataDir, reservedSeed)
 }
 
 // handleDownloadsList returns the seed's completed downloads, newest first.
@@ -56,7 +67,7 @@ func (m *multiplexer) handleDownloadsList(w http.ResponseWriter, r *http.Request
 	files := []fileEntry{}
 	for _, e := range entries {
 		name := e.Name()
-		if !e.Type().IsRegular() || strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".crdownload") {
+		if !finishedDownload(e) {
 			continue
 		}
 		info, ierr := e.Info()
@@ -89,11 +100,28 @@ func (m *multiplexer) handleDownloadsGet(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	name := r.PathValue("name")
-	if name != filepath.Base(name) || strings.HasPrefix(name, ".") {
+	if !bareDownloadName(name) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{keyError: "invalid download name"})
 		return
 	}
-	f, err := os.Open(filepath.Join(downloadsDir(inst), name))
+	serveDownload(w, downloadsDir(inst), name)
+}
+
+// bareDownloadName holds for a single, not dot-prefixed path component, which
+// filepath.Join cannot take out of a download dir.
+func bareDownloadName(name string) bool {
+	return name == filepath.Base(name) && !strings.HasPrefix(name, ".")
+}
+
+// finishedDownload holds for a regular, visible file Chrome is done writing.
+func finishedDownload(e os.DirEntry) bool {
+	return e.Type().IsRegular() && !strings.HasPrefix(e.Name(), ".") && !strings.HasSuffix(e.Name(), ".crdownload")
+}
+
+// serveDownload streams dir/name as an opaque attachment. name must already be
+// a bare filename.
+func serveDownload(w http.ResponseWriter, dir, name string) {
+	f, err := os.Open(filepath.Join(dir, name))
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{keyError: "no such download"})
 		return
@@ -142,46 +170,141 @@ const passwordFieldsJS = `function(){var out=[];var walk=function(d){` +
 
 // passwordFieldValues reads the password fields of every open page in the
 // seed's browser, since the daemon cannot tell which one the driver snapshotted.
-// Best effort by design: a browser that cannot be reached yields nothing, and the
-// snapshot is served masked by held values alone - a value the agent typed as a
-// literal was already on its side of the boundary.
-func passwordFieldValues(ctx context.Context, port int) []string {
+// Pages are read in parallel, each over its own socket, so one slow page cannot
+// spend the shared budget and leave the pages after it unread.
+// A page that cannot be read - a native dialog blocks every evaluate in it, or it
+// is slow or mid-navigation - contributes the values memo last read from it, so
+// a failed read never unmasks a field that was masked a moment ago. A browser
+// never read yields nothing, and the snapshot is served masked by held values
+// alone - a value the agent typed as a literal was already on its side of the
+// boundary.
+func passwordFieldValues(ctx context.Context, port int, memo *passwordMemo) []string {
 	ctx, cancel := context.WithTimeout(ctx, passwordReadTimeout)
 	defer cancel()
+	gen := memo.begin()
 	var pages []struct {
 		ID   string `json:"id"`
 		Type string `json:"type"`
 	}
 	if err := fetchCDP(ctx, port, "/json/list", &pages); err != nil {
-		return nil
+		return memo.all()
 	}
-	conn, err := dialBrowser(ctx, port)
-	if err != nil {
-		return nil
-	}
-	defer conn.close() // closing the socket detaches every session it opened
-	var values []string
+	var (
+		mu   sync.Mutex
+		wg   sync.WaitGroup
+		read = map[string][]string{}
+		live = map[string]bool{}
+	)
+	slots := make(chan struct{}, passwordReadParallel)
 	for _, p := range pages {
 		if p.Type != targetPage || p.ID == "" {
 			continue
 		}
-		sid, err := conn.attach(ctx, p.ID)
-		if err != nil {
-			continue
-		}
-		res, err := conn.callInWorld(ctx, sid, passwordFieldsJS, "", true)
-		if err != nil {
-			continue
-		}
-		result, _ := res[cdpResult].(map[string]any)
-		found, _ := result[cdpValue].([]any)
-		for _, v := range found {
-			if s, ok := v.(string); ok {
-				values = append(values, s)
+		live[p.ID] = true
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			found, ok := pagePasswordValues(ctx, port, p.ID)
+			if !ok {
+				return
 			}
+			mu.Lock()
+			read[p.ID] = found
+			mu.Unlock()
+		})
+	}
+	wg.Wait()
+	return memo.update(gen, live, read)
+}
+
+// passwordReadParallel bounds the sockets one password read opens at once.
+const passwordReadParallel = 8
+
+// passwordMemo is the last password field values read from each page of one
+// browser, kept while the page is open. Reads overlap (every principal's
+// masking, the snapshot route), so each is numbered when it starts and an
+// older read never overwrites what a newer one found.
+type passwordMemo struct {
+	mu    sync.Mutex
+	gen   uint64
+	pages map[string]memoRead
+}
+
+type memoRead struct {
+	gen    uint64
+	values []string
+}
+
+func (m *passwordMemo) begin() uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.gen++
+	return m.gen
+}
+
+// update records what read gen found, keeps the last values of the live pages
+// it could not read, forgets the pages it saw closed, and returns every value.
+func (m *passwordMemo) update(gen uint64, live map[string]bool, read map[string][]string) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	next := map[string]memoRead{}
+	for id, r := range m.pages {
+		if live[id] || r.gen > gen {
+			next[id] = r
 		}
 	}
-	return values
+	for id, v := range read {
+		if r, ok := next[id]; !ok || r.gen < gen {
+			next[id] = memoRead{gen, v}
+		}
+	}
+	m.pages = next
+	return m.values()
+}
+
+// all is every value last read from the browser.
+func (m *passwordMemo) all() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.values()
+}
+
+func (m *passwordMemo) values() []string {
+	var out []string
+	for _, r := range m.pages {
+		out = append(out, r.values...)
+	}
+	return out
+}
+
+// pagePasswordValues reads one page's password fields; ok is false when the
+// page could not be read, which is not the same as a page with none filled.
+func pagePasswordValues(ctx context.Context, port int, targetID string) ([]string, bool) {
+	conn, err := dialBrowser(ctx, port)
+	if err != nil {
+		return nil, false
+	}
+	defer conn.close() // closing the socket detaches the session it opened
+	sid, err := conn.attach(ctx, targetID)
+	if err != nil {
+		return nil, false
+	}
+	res, err := conn.callInWorld(ctx, sid, passwordFieldsJS, "", true)
+	if err != nil {
+		return nil, false
+	}
+	result, _ := res[cdpResult].(map[string]any)
+	found, isList := result[cdpValue].([]any)
+	if !isList || res["exceptionDetails"] != nil {
+		return nil, false
+	}
+	var values []string
+	for _, v := range found {
+		if s, ok := v.(string); ok {
+			values = append(values, s)
+		}
+	}
+	return values, true
 }
 
 // handleSnapshot returns one driver snapshot with every value the seed's secret
@@ -203,11 +326,15 @@ func (m *multiplexer) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 	if inst == nil {
 		return
 	}
-	// The snapshot is where the driver writes, not in the profile of the seed
-	// asked for; the instance only supplies the seed to mask for. os.Root refuses
-	// a symlink or ".." that would leave the dir, on top of what the pattern
-	// already rules out.
-	root, err := os.OpenRoot(driverDownloadsDir(m.pool.dataDir))
+	// The snapshot is where the driver writes: an unseeded `cuttle pw` writes to
+	// the reserved seed's dir even when the pool's default seed is another one.
+	// os.Root refuses a symlink or ".." that would leave the dir, on top of what
+	// the pattern already rules out.
+	dir := driverDownloadsDir(m.pool.dataDir)
+	if r.URL.Query().Get(keyFingerprint) != "" {
+		dir = seedDownloadsDir(m.pool.dataDir, seed)
+	}
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{keyError: "no such snapshot"})
 		return
@@ -218,11 +345,150 @@ func (m *multiplexer) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{keyError: "no such snapshot"})
 		return
 	}
-	pairs := m.pool.secrets.heldPairs(seed)
-	for _, v := range passwordFieldValues(r.Context(), inst.cdpPort) {
-		pairs = append(pairs, exactPairs(v, passwordPlaceholder)...)
-	}
+	pairs := m.maskPairs(r.Context(), seed, inst)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	_, _ = io.WriteString(w, maskExact(string(body), pairs)) //nolint:gosec // text/plain + nosniff: never rendered
+}
+
+const maskLineLimit = 8 << 20
+
+var errMaskLineLimit = errors.New("mask input line exceeds 8 MiB")
+
+// maskPairs is what masks the seed's output: held values and, while inst runs,
+// its password fields. inst may be nil.
+func (m *multiplexer) maskPairs(ctx context.Context, seed string, inst *chromeInstance) [][]string {
+	pairs := m.pool.secrets.heldPairs(seed)
+	if inst != nil {
+		for _, v := range passwordFieldValues(ctx, inst.cdpPort, &inst.passwords) {
+			pairs = append(pairs, exactPairs(v, passwordPlaceholder)...)
+		}
+	}
+	return expandMaskPairs(pairs)
+}
+
+// expandMaskPairs adds each pair's JSON spellings and, for a multi-line value,
+// its lines, so text that quotes a value or releases it line by line masks too.
+func expandMaskPairs(pairs [][]string) [][]string {
+	encoded := jsonPairs(pairs)
+	var buf bytes.Buffer
+	encoder := json.NewEncoder(&buf)
+	encoder.SetEscapeHTML(false)
+	for _, pair := range pairs {
+		// Without <, > or & both encoders spell the value alike, already in encoded.
+		if !strings.ContainsAny(pair[0], "<>&") {
+			continue
+		}
+		buf.Reset()
+		if err := encoder.Encode(pair[0]); err == nil {
+			value := buf.String()
+			encoded = append(encoded, []string{value[1 : len(value)-2], pair[1]})
+		}
+	}
+	// /mask releases line by line, so a raw-newline spelling (exact, YAML) is only ever seen
+	// one line at a time: each line of it masks on its own. maskable drops lines under 4
+	// bytes (and short all-digit ones), which would shred unrelated text.
+	var lines [][]string
+	for _, pair := range pairs {
+		if strings.Contains(pair[0], "\n") {
+			for line := range strings.SplitSeq(pair[0], "\n") {
+				if maskable(line) {
+					lines = append(lines, []string{line, pair[1]})
+				}
+			}
+		}
+	}
+	return slices.Concat(pairs, encoded, lines)
+}
+
+func (m *multiplexer) handleMask(w http.ResponseWriter, r *http.Request) {
+	if m.rejectUntrustedLoopback(w, r) {
+		return
+	}
+	// The driver launches the browser only once it connects, after this stream
+	// opens, and a relaunch replaces the instance: resolve it on every read.
+	seed, ok := m.requestSeed(w, r)
+	if !ok {
+		return
+	}
+	controller := http.NewResponseController(w)
+	if err := controller.EnableFullDuplex(); err != nil {
+		http.Error(w, "streaming masking unavailable", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if err := controller.Flush(); err != nil {
+		return
+	}
+	readPairs := func() [][]string { return m.maskPairs(r.Context(), seed, m.pool.runningInstance(seed)) }
+	if err := maskStream(w, r.Body, readPairs); err != nil {
+		// A truncated successful response must not look like a completed mask operation.
+		panic(http.ErrAbortHandler)
+	}
+}
+
+func maskStream(w io.Writer, r io.Reader, readPairs func() [][]string) error {
+	var pairs [][]string
+	replacer := strings.NewReplacer()
+	buf := make([]byte, 32<<10)
+	var pending []byte
+	lineSize := 0
+	for {
+		n, err := r.Read(buf)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return fmt.Errorf("read mask input: %w", err)
+		}
+		for _, b := range buf[:n] {
+			if b == '\n' {
+				lineSize = 0
+			} else {
+				lineSize++
+			}
+			if lineSize > maskLineLimit {
+				return errMaskLineLimit
+			}
+		}
+		if n > 0 {
+			fresh := readPairs()
+			// Bytes held over from an earlier read keep the pairs they arrived under, so a
+			// value that left the browser meanwhile still masks them.
+			if len(pending) > 0 {
+				for _, pair := range pairs {
+					if !slices.ContainsFunc(fresh, func(p []string) bool { return p[0] == pair[0] }) {
+						fresh = append(fresh, pair)
+					}
+				}
+			}
+			pairs = slices.DeleteFunc(fresh, func(p []string) bool { return p[0] == "" })
+			slices.SortStableFunc(pairs, func(a, b []string) int { return len(b[0]) - len(a[0]) })
+			// Like maskExact: at each position the first pair in argument order wins, longest first.
+			replacer = strings.NewReplacer(slices.Concat(pairs...)...)
+		}
+		// Release each complete line as it arrives, masked on its own: the release point never
+		// depends on pending bytes starting a held value, and a reply line never waits.
+		cut := 0
+		if errors.Is(err, io.EOF) {
+			cut = len(pending) + n
+		} else if i := bytes.LastIndexByte(buf[:n], '\n'); i >= 0 {
+			cut = len(pending) + i + 1
+		}
+		pending = append(pending, buf[:n]...)
+		if cut > 0 {
+			var out strings.Builder
+			for line := range strings.SplitAfterSeq(string(pending[:cut]), "\n") {
+				out.WriteString(replacer.Replace(line))
+			}
+			if _, writeErr := io.WriteString(w, out.String()); writeErr != nil {
+				return fmt.Errorf("write masked output: %w", writeErr)
+			}
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			pending = append(pending[:0], pending[cut:]...)
+		}
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+	}
 }

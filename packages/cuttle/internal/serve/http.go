@@ -16,12 +16,14 @@ import (
 	"time"
 
 	"github.com/glim-sh/cuttle/internal/cdp"
+	"github.com/glim-sh/cuttle/internal/cli"
 )
 
 // Repeated string literals shared across the serve package.
 const (
 	schemeHTTP        = "http"
 	schemeHTTPS       = "https"
+	schemeWSS         = "wss"
 	keyFingerprint    = "fingerprint"
 	keyLocale         = "locale"
 	keyProxy          = "proxy"
@@ -30,10 +32,10 @@ const (
 	keyStatus         = "status"
 	msgChromeFailed   = "Chrome failed to start"
 	msgInvalidSeed    = "Invalid fingerprint seed"
-	msgSeedInSession  = "?fingerprint= is refused: this cuttle runs in session mode (one browser per container); attach without a seed, or run the server with --mode=pool"
+	msgSeedInSession  = "fingerprint seed is not bound to a principal; attach without a seed for main, or bind this seed in the principals file"
 	msgSeedRequired   = "?fingerprint= is required: this cuttle runs in pool mode (one browser per seed)"
 	msgSeedNotRunning = "seed not running"
-	msgStateInSession = "the per-seed state API is off: this cuttle runs in session mode (one browser per container), whose profile is durable and needs no snapshot; run the server with --mode=pool to use it"
+	msgStateInSession = "the per-seed state API is off: this cuttle runs in session mode (its browsers are keyed by main or a principal-bound name, not a pool seed), whose profile is durable and needs no snapshot; run the server with --mode=pool to use it"
 )
 
 // specialParams are handled explicitly; any other query param becomes a generic
@@ -56,6 +58,8 @@ type multiplexer struct {
 	// draining flips when shutdown begins, ahead of closing the listener, so
 	// /readyz fails while in-flight requests finish (see handleReadyz).
 	draining atomic.Bool
+	// viewerFocusStreams counts open /viewer/focus streams (see viewerFocusMaxStreams).
+	viewerFocusStreams atomic.Int32
 }
 
 func (m *multiplexer) routes() *http.ServeMux {
@@ -64,16 +68,7 @@ func (m *multiplexer) routes() *http.ServeMux {
 	mux.HandleFunc("GET /healthz", m.handleHealthz)
 	mux.HandleFunc("GET /readyz", m.handleReadyz)
 	mux.Handle("GET /metrics", m.pool.metrics.handler())
-	for _, p := range []string{"GET /json/version", "GET /json/version/"} {
-		mux.HandleFunc(p, m.handleJSONVersion)
-	}
-	for _, p := range []string{"GET /json/list", "GET /json/list/", "GET /json", "GET /json/{$}"} {
-		mux.HandleFunc(p, m.handleJSONList)
-	}
-	// Chrome's other /json endpoints (close, activate, new, protocol) are not
-	// proxied. Without this they fell through to the list, so a /json/close/<id>
-	// answered 200 with the tab list and closed nothing.
-	mux.HandleFunc("/json/", handleJSONUnsupported)
+	m.cdpRoutes(mux)
 	mux.HandleFunc("GET /profile/{seed}/state", m.handleGetState)
 	mux.HandleFunc("PUT /profile/{seed}/state", m.handlePutState)
 	mux.HandleFunc("GET /auth", m.handleAuthStatus)
@@ -86,12 +81,59 @@ func (m *multiplexer) routes() *http.ServeMux {
 	mux.HandleFunc("GET /downloads", m.handleDownloadsList)
 	mux.HandleFunc("GET /downloads/{name}", m.handleDownloadsGet)
 	mux.HandleFunc("GET /snapshot", m.handleSnapshot)
+	mux.HandleFunc("POST /mask", m.handleMask)
+	mux.HandleFunc("GET /viewer/focus", m.handleViewerFocus)
 	mux.HandleFunc("GET /lease", m.handleLeaseStatus)
 	mux.HandleFunc("POST /lease", m.handleLeaseAcquire)
 	mux.HandleFunc("DELETE /lease", m.handleLeaseRelease)
-	mux.HandleFunc("GET /fingerprint/{seed}/devtools/{path...}", m.handleWSSeed)
-	mux.HandleFunc("GET /devtools/{path...}", m.handleWSDefault)
 	return mux
+}
+
+// cdpRoutes registers discovery and WebSocket endpoints for both listeners.
+func (m *multiplexer) cdpRoutes(mux *http.ServeMux) {
+	for _, prefix := range []string{"", "/fingerprint/{seed}"} {
+		for _, path := range []string{"/json/version", "/json/version/{$}"} {
+			mux.HandleFunc("GET "+prefix+path, m.handleJSONVersion)
+		}
+		for _, path := range []string{"/json/list", "/json/list/{$}", "/json", "/json/{$}"} {
+			mux.HandleFunc("GET "+prefix+path, m.handleJSONList)
+		}
+		// Chrome's other /json endpoints (close, activate, new, protocol) are not
+		// proxied. Without this they fell through to the list, so a /json/close/<id>
+		// answered 200 with the tab list and closed nothing.
+		mux.HandleFunc(prefix+"/json/", handleJSONUnsupported)
+	}
+	mux.HandleFunc("GET /devtools/{path...}", m.handleWSDefault)
+	mux.HandleFunc("GET /fingerprint/{seed}/devtools/{path...}", m.handleWSSeed)
+}
+
+func cdpConnectionParams(r *http.Request) connectRequest {
+	params := parseConnectionParams(r.URL.RawQuery)
+	if seed := r.PathValue("seed"); seed != "" {
+		params.seed = seed
+	}
+	return params
+}
+
+func cdpDevtoolsPrefix(seed string) string {
+	if seed != "" {
+		return "/fingerprint/" + url.PathEscape(seed) + "/devtools/"
+	}
+	return "/devtools/"
+}
+
+// cdpPublicBaseKey carries the WebSocket base (wss://<public host>) the /json
+// handlers advertise when served on the remote listener, in place of one built
+// from the request's Host and forwarded headers.
+type cdpPublicBaseKey struct{}
+
+// cdpWSBase is the scheme and host rewritten WebSocket URLs point at; the bool
+// reports that it is the remote listener's public base.
+func cdpWSBase(r *http.Request, port int) (string, bool) {
+	if base, ok := r.Context().Value(cdpPublicBaseKey{}).(string); ok {
+		return base, true
+	}
+	return wsScheme(r) + "://" + externalHost(r, port), false
 }
 
 // runningSeedInstance resolves the request's seed to its running Chrome, keying
@@ -120,11 +162,11 @@ func (m *multiplexer) runningSeedInstance(w http.ResponseWriter, r *http.Request
 const stateBodyLimit = 8 << 20
 
 // rejectStateInSession closes the per-seed state API in session mode. The API is
-// addressed by seed, and session mode runs exactly one browser under a reserved
-// key the seed grammar rejects - so every seed a caller could name here is one no
-// browser will ever have. Left open it was a write primitive with no reader: any
-// loopback client could persist unlimited 8MB snapshots into the profile volume
-// that nothing would ever load. Returns true when it wrote the refusal.
+// addressed by pool seed, and session mode keys main under a reserved key the
+// seed grammar rejects and loads bound seeds from their own capture - so a seed a
+// caller names here is one no browser would load a snapshot for. Left open it was
+// a write primitive with no reader: any loopback client could persist unlimited
+// 8MB snapshots into the profile volume that nothing would ever load. Returns true when it wrote the refusal.
 func (m *multiplexer) rejectStateInSession(w http.ResponseWriter) bool {
 	if m.pool.mode != modeSession {
 		return false
@@ -283,6 +325,8 @@ func parseConnectionParams(raw string) connectRequest {
 
 func (m *multiplexer) handleRoot(w http.ResponseWriter, _ *http.Request) {
 	st := m.pool.status()
+	st["version"] = cli.Version()
+	st["data_dir"] = m.pool.dataDir
 	// The container's hostname lets a client behind a port forward check that the
 	// daemon answering is the instance it forwarded to, not whatever else took
 	// the local port (see backend.tunnelReachesInstance).
@@ -293,7 +337,7 @@ func (m *multiplexer) handleRoot(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (m *multiplexer) handleJSONVersion(w http.ResponseWriter, r *http.Request) {
-	params := parseConnectionParams(r.URL.RawQuery)
+	params := cdpConnectionParams(r)
 	cp, err := m.pool.getOrLaunch(r.Context(), params)
 	if err != nil {
 		writeLaunchError(w, err)
@@ -307,22 +351,17 @@ func (m *multiplexer) handleJSONVersion(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	host := externalHost(r, m.port)
-	scheme := wsScheme(r)
-	wsPath := "devtools/browser"
-	if params.seed != "" {
-		wsPath = "fingerprint/" + params.seed + "/devtools/browser"
-	}
+	base, _ := cdpWSBase(r, m.port)
 	guid := ""
 	if orig, ok := data["webSocketDebuggerUrl"].(string); ok && strings.Contains(orig, "/devtools/") {
 		guid = orig[strings.LastIndex(orig, "/")+1:]
 	}
-	data["webSocketDebuggerUrl"] = scheme + "://" + host + "/" + wsPath + "/" + guid
+	data["webSocketDebuggerUrl"] = base + cdpDevtoolsPrefix(params.seed) + "browser/" + guid
 	writeJSON(w, http.StatusOK, data)
 }
 
 func (m *multiplexer) handleJSONList(w http.ResponseWriter, r *http.Request) {
-	params := parseConnectionParams(r.URL.RawQuery)
+	params := cdpConnectionParams(r)
 	cp, err := m.pool.getOrLaunch(r.Context(), params)
 	if err != nil {
 		writeLaunchError(w, err)
@@ -336,18 +375,20 @@ func (m *multiplexer) handleJSONList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	host := externalHost(r, m.port)
-	scheme := wsScheme(r)
+	base, public := cdpWSBase(r, m.port)
 	for _, entry := range data {
 		orig, ok := entry["webSocketDebuggerUrl"].(string)
 		if !ok {
 			continue
 		}
 		tail := orig[strings.LastIndex(orig, "/devtools/")+len("/devtools/"):]
-		if params.seed != "" {
-			entry["webSocketDebuggerUrl"] = scheme + "://" + host + "/fingerprint/" + params.seed + "/devtools/" + tail
-		} else {
-			entry["webSocketDebuggerUrl"] = scheme + "://" + host + "/devtools/" + tail
+		entry["webSocketDebuggerUrl"] = base + cdpDevtoolsPrefix(params.seed) + tail
+		// Chrome's own frontend URL names 127.0.0.1:<chrome port>, which no
+		// caller outside the pod can reach; the one bundled in the owner's own
+		// Chrome can (paste it into the address bar), and the socket accepts its
+		// devtools:// Origin.
+		if _, has := entry["devtoolsFrontendUrl"]; has && public {
+			entry["devtoolsFrontendUrl"] = "devtools://devtools/bundled/inspector.html?wss=" + strings.TrimPrefix(base, "wss://") + cdpDevtoolsPrefix(params.seed) + tail
 		}
 	}
 	writeJSON(w, http.StatusOK, data)
@@ -404,7 +445,7 @@ func externalHost(r *http.Request, port int) string {
 
 func wsScheme(r *http.Request) string {
 	if requestScheme(r) == schemeHTTPS {
-		return "wss"
+		return schemeWSS
 	}
 	return "ws"
 }
@@ -425,21 +466,28 @@ func requestScheme(r *http.Request) string {
 // ---------------------------------------------------------------------------
 
 // rejectUntrustedLoopback guards the plain-HTTP endpoints that expose sensitive
-// per-seed data - the state API (raw cookies + localStorage) and the downloads
-// API (exported file contents). Unlike the WebSocket path, a browser same-origin
-// GET omits Origin, so the Origin allow-list alone cannot stop a DNS-rebinding
-// page (attacker.com rebound to 127.0.0.1) from reading a seed's session.
-// Requiring a loopback Host defeats the rebind - the Host header stays
-// attacker.com even after the DNS flips - and every legitimate reach is loopback
-// (the CLI hits the standing tunnel's local end; ssh -L / kubectl port-forward
-// terminate at 127.0.0.1). The Origin check still runs as defense-in-depth for a
-// present, cross-origin Origin. Returns true when it wrote a 403.
+// per-seed data - the secret store, the state API (raw cookies + localStorage),
+// the downloads API (exported file contents), snapshots, auth status, grab, the
+// window raise and the lease. The peer must be loopback first: the daemon binds
+// 0.0.0.0 in a container and Host and Origin are whatever the client wrote, so
+// without it any peer that can reach the port could read the secret store.
+// Every legitimate caller connects from inside the container's network
+// namespace - curl over docker/kubectl exec, or kubectl port-forward, which
+// dials localhost in the pod; a docker -p mapping arrives from the bridge
+// gateway and is refused. Then, unlike the WebSocket path, a browser
+// same-origin GET omits Origin, so the Origin allow-list alone cannot stop a
+// DNS-rebinding page (attacker.com rebound to 127.0.0.1) from reading a seed's
+// session; requiring a loopback Host defeats the rebind - the Host header stays
+// attacker.com even after the DNS flips. The Origin check still runs as
+// defense-in-depth for a present, cross-origin Origin. Returns true when it
+// wrote a 403.
 func (m *multiplexer) rejectUntrustedLoopback(w http.ResponseWriter, r *http.Request) bool {
-	host := r.Host
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
+	if !isLoopbackPeer(r.RemoteAddr) {
+		logWarn("rejected %s %s from non-loopback peer %q", r.Method, r.URL.Path, r.RemoteAddr)
+		http.Error(w, "Forbidden: this route answers only a loopback peer - call it from inside the container", http.StatusForbidden)
+		return true
 	}
-	if !isLoopbackHost(host) {
+	if !hasLoopbackHost(r) {
 		logWarn("rejected request for non-loopback Host %q", r.Host)
 		http.Error(w, "Forbidden: non-loopback host", http.StatusForbidden)
 		return true
@@ -493,7 +541,7 @@ func originIsAllowed(origin string, present bool, host, scheme string) bool {
 	}
 	rs := strings.ToLower(strings.TrimSpace(strings.SplitN(scheme, ",", 2)[0]))
 	requestDefaultPort := 80
-	if rs == schemeHTTPS || rs == "wss" {
+	if rs == schemeHTTPS || rs == schemeWSS {
 		requestDefaultPort = 443
 	}
 	originHost, originPort, ok := hostPortFromNetloc(u.Host, originDefaultPort)
@@ -531,6 +579,23 @@ func hostPortFromNetloc(netloc string, defaultPort int) (string, int, bool) {
 		port = p
 	}
 	return strings.ToLower(u.Hostname()), port, true
+}
+
+// hasLoopbackHost reports whether the request's Host header, port aside, names
+// a loopback host.
+func hasLoopbackHost(r *http.Request) bool {
+	host := r.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	return isLoopbackHost(host)
+}
+
+// isLoopbackPeer reports whether a request's RemoteAddr is a loopback address,
+// an IPv4-mapped one included. Anything unparseable is not.
+func isLoopbackPeer(remoteAddr string) bool {
+	ap, err := netip.ParseAddrPort(remoteAddr)
+	return err == nil && ap.Addr().Unmap().IsLoopback()
 }
 
 func isLoopbackHost(hostname string) bool {

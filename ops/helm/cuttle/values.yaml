@@ -7,7 +7,7 @@ image:
   # Bumped by release-please (see extra-files in .github/release-please-config.json)
   # so the chart default never skews from the released daemon. `cuttle up`
   # overrides it only when --image is passed.
-  tag: "0.17.1" # x-release-please-version
+  tag: "0.17.16" # x-release-please-version
   pullPolicy: IfNotPresent
 
 # One browser per release. CDP is single-writer; do not scale this up.
@@ -37,8 +37,9 @@ dataDir: /data
 proxy: ""
 
 # Seconds of no CDP client activity after which an idle per-seed browser is
-# closed (CUTTLE_IDLE_TIMEOUT). Empty (or "0") = off, browsers stay warm. Set by
-# `cuttle up --idle-timeout` for a k8s context.
+# closed (CUTTLE_IDLE_TIMEOUT). Empty = the daemon's default: in session mode
+# non-main seeds close after 900 s and main never does; in pool mode off. "0" =
+# off, browsers stay warm. Set by `cuttle up --idle-timeout` for a k8s context.
 idleTimeout: ""
 
 # Screen size the browser claims and is sized to, "WxH" from the image persona's
@@ -69,6 +70,9 @@ allowContextCreation: false
 # Set by `cuttle up --block-third-party-cookies`.
 blockThirdPartyCookies: false
 
+# Accept certificate errors only for .onion hosts. Requires trusted Tor routing.
+allowOnionSelfSigned: false
+
 # Production runs the amd64/Windows-persona build, so a hard kubernetes.io/arch=
 # amd64 selector is always merged in - never schedule on arm (the arm64 image is
 # the local macOS-persona build, not for k8s). Extra selectors here are additive
@@ -90,11 +94,40 @@ persistence:
   # Leave null to use the cluster default StorageClass.
   storageClass: ""
 
-# CUTTLE_VNC=1 makes the KasmVNC web viewer on 6080 live for login handoff.
+# CUTTLE_VNC=1 makes the Selkies takeover viewer on 6080 live for login handoff.
 vnc: true
 
-# Liveness (/healthz) and readiness (/readyz) probes on the CDP port. Neither
-# touches Chrome. See the deployment template for what each checks.
+# Remote agents over MCP (docs/OPERATING.md, "Remote agents over MCP"). When
+# enabled, CDP and the viewer stay on loopback inside the pod, and the Service
+# exposes only the authenticated remote port: /mcp and /files take a bearer from
+# the principals Secret, /t is the one-time handoff link, / is the viewer.
+remote:
+  enabled: false
+  port: 8080
+  # The HTTPS origin people and agents reach the remote port at (links are built
+  # from it and browser Origins are checked against it), e.g.
+  # https://cuttle.example.ts.net. Required when enabled.
+  publicURL: ""
+  # Name of a Secret whose key `principals` holds one `<name> sha256:<hex>` line
+  # per caller. Mounted as a directory so a rotation reaches the daemon without a
+  # restart. Required when enabled.
+  principalsSecret: ""
+  # NetworkPolicy peers allowed into the remote port (podSelector and/or
+  # namespaceSelector entries), typically the ingress proxy. Empty = none.
+  ingressFrom: []
+  # Serve the viewer (at /) and raw CDP (/json, /devtools) on the remote port
+  # without a credential to any caller outside the pod, so one ingress URL is
+  # the viewer, a CDP endpoint and the MCP endpoint at once. Only safe when the
+  # remote port is reachable solely through an authenticated ingress: requires
+  # ingressFrom naming only the ingress proxy's pods, and the ingress itself must
+  # admit only your own devices. The pod's own node is admitted past most CNIs'
+  # NetworkPolicy, so anything on it is trusted too. See docs/OPERATING.md,
+  # "One URL for your own devices".
+  trustNetworkPeers: false
+
+# Liveness (/healthz) and readiness (/readyz) probes on the CDP port (the remote
+# port when remote.enabled). Neither touches Chrome. See the deployment template
+# for what each checks.
 probes:
   liveness:
     initialDelaySeconds: 10
@@ -106,6 +139,7 @@ probes:
     failureThreshold: 3
 
 # Prometheus scrape annotations for /metrics on the CDP port. Off by default:
-# turn on when a Prometheus in the cluster discovers pods by annotation.
+# turn on when a Prometheus in the cluster discovers pods by annotation. Not
+# emitted with remote.enabled: the CDP port is loopback-only there.
 metrics:
   podAnnotations: false

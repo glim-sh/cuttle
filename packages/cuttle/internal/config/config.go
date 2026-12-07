@@ -64,12 +64,14 @@ type Config struct {
 	// Note this table is a one-way version floor: LoadFrom rejects unknown fields,
 	// so a config carrying it will not load on a cuttle older than the release
 	// that introduced it.
-	Secrets map[string]string `toml:"secret,omitempty"`
+	Secrets       map[string]string `toml:"secret,omitempty"`
+	SecretOrigins map[string]string `toml:"secret_origin,omitempty"`
 }
 
 // Context describes where and how a browser runs. Which fields are meaningful
 // depends on Backend; unused fields stay zero.
 type Context struct {
+	Seed    string `toml:"seed,omitempty"`
 	Backend string `toml:"backend"`
 
 	// k8s
@@ -79,6 +81,10 @@ type Context struct {
 	NodeSelector map[string]string `toml:"node_selector,omitempty"`
 	Tolerations  []Toleration      `toml:"tolerations,omitempty"`
 	Resources    *Resources        `toml:"resources,omitempty"`
+	// External attaches to a release someone else manages (helmfile, Argo, a
+	// hand-run helm): cuttle never runs helm against it, only reaches it, so
+	// `up` checks it is ready and `down` closes the tunnel.
+	External bool `toml:"external,omitempty"`
 
 	// Name pins the docker container name for the local/ssh backends, so a
 	// context can stand for a whole instance and not just a host. Empty = the
@@ -90,6 +96,9 @@ type Context struct {
 
 	// direct
 	CDPURL string `toml:"cdp_url,omitempty"`
+	// VNCURL is the viewer as a person reaches it: on direct the viewer
+	// itself, on k8s/ssh the release's viewer published beyond the tunnel,
+	// which the briefing hands out in place of the loopback one.
 	VNCURL string `toml:"vnc_url,omitempty"`
 
 	// applied at browser startup regardless of backend
@@ -118,7 +127,10 @@ type Profile struct {
 	Storage string `toml:"storage"`
 }
 
-var errUnknownContext = errors.New("unknown context")
+var (
+	errUnknownContext = errors.New("unknown context")
+	errExternalNotK8s = errors.New("external = true is only valid for a k8s context")
+)
 
 // Load reads the config from the default XDG path. A missing file is not an
 // error: it returns a Config carrying only the built-in local context.
@@ -216,6 +228,7 @@ func (c *Config) RemoveSecret(name string) bool {
 		return false
 	}
 	delete(c.Secrets, name)
+	delete(c.SecretOrigins, name)
 	return true
 }
 
@@ -238,6 +251,10 @@ func (c *Config) Active(flag, env string) (string, Context, error) {
 	}
 	if ctx.Backend == "" {
 		ctx.Backend = BackendLocal
+	}
+	// Honored only by k8s; elsewhere it would quietly turn `down` into a no-op.
+	if ctx.External && ctx.Backend != BackendK8s {
+		return "", Context{}, fmt.Errorf("context %q: %w (check %s)", name, errExternalNotK8s, DefaultPath())
 	}
 	return name, ctx, nil
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
+	"github.com/glim-sh/cuttle/internal/backend"
 	"github.com/glim-sh/cuttle/internal/config"
 )
 
@@ -108,6 +109,29 @@ func TestContextAddK8sDefaultsAndDirect(t *testing.T) {
 	}
 }
 
+func TestContextAddVNCURL(t *testing.T) {
+	for _, args := range [][]string{
+		{"shared", "--backend", "k8s", "--release", "cuttle", "--external"},
+		{"box", "--backend", "ssh", "--host", "h"},
+		{"tailnet", "--backend", "direct", "--cdp-url", "http://cuttle.example:9222"},
+	} {
+		_, cfg, err := runContextAdd(t, append(args, "--vnc-url", "https://cuttle.example/")...)
+		if err != nil || cfg.Contexts[args[0]].VNCURL != "https://cuttle.example/" {
+			t.Fatalf("%v --vnc-url: err=%v context=%+v", args, err, cfg.Contexts[args[0]])
+		}
+		_, cfg, err = runContextAdd(t, append(args, "--vnc-url", "http://cuttle.example/")...)
+		if err == nil || !strings.Contains(err.Error(), "--vnc-url") {
+			t.Fatalf("%v: a plain-http off-loopback --vnc-url must be refused, got %v", args, err)
+		}
+		if _, written := cfg.Contexts[args[0]]; written {
+			t.Fatalf("%v: a refused --vnc-url wrote the context", args)
+		}
+	}
+	if _, cfg, err := runContextAdd(t, "cluster", "--backend", "k8s"); err != nil || cfg.Contexts["cluster"].VNCURL != "" {
+		t.Fatalf("no --vnc-url: err=%v context=%+v", err, cfg.Contexts["cluster"])
+	}
+}
+
 func TestContextAddValidationErrors(t *testing.T) {
 	cases := []struct {
 		name string
@@ -160,14 +184,14 @@ func TestDefaultImageNeverLatest(t *testing.T) {
 	}
 	// A `go test` build carries no release ldflags, so the default is the local-
 	// build tag; a release build pins to its version.
-	if cliVersion() == devVersion {
+	if Version() == devVersion {
 		if img != localImageTag {
 			t.Fatalf("dev build defaultImage() = %q, want %q", img, localImageTag)
 		}
 		return
 	}
-	if img != imageRepo+":"+cliVersion() {
-		t.Fatalf("release build defaultImage() = %q, want %s:%s", img, imageRepo, cliVersion())
+	if img != imageRepo+":"+Version() {
+		t.Fatalf("release build defaultImage() = %q, want %s:%s", img, imageRepo, Version())
 	}
 }
 
@@ -829,7 +853,7 @@ func TestDownloadsWaitAcceptsAJustFinishedDownload(t *testing.T) {
 
 	base, calls := downloadsServer(t, []downloadEntry{fresh, stale})
 	start := time.Now()
-	before, err := awaitDownload(t.Context(), base, 30*time.Second)
+	before, err := awaitDownload(t.Context(), daemonAPI{base: base}, 30*time.Second)
 	if err != nil {
 		t.Fatalf("awaitDownload: %v", err)
 	}
@@ -839,7 +863,7 @@ func TestDownloadsWaitAcceptsAJustFinishedDownload(t *testing.T) {
 	if !before["export.csv"] {
 		t.Fatalf("before = %v, want the listing at call time", before)
 	}
-	name, err := newestDownload(t.Context(), base, before)
+	name, err := newestDownload(t.Context(), daemonAPI{base: base}, before)
 	if err != nil || name != "export.csv" {
 		t.Fatalf("newestDownload = %q, %v; want export.csv", name, err)
 	}
@@ -847,20 +871,20 @@ func TestDownloadsWaitAcceptsAJustFinishedDownload(t *testing.T) {
 	// A stale download alone is a previous cycle's: --wait waits for the next
 	// name to appear, and names it under --latest.
 	base, calls = downloadsServer(t, []downloadEntry{stale}, []downloadEntry{stale}, []downloadEntry{{Name: "next.csv", Modified: stamp(0)}, stale})
-	before, err = awaitDownload(t.Context(), base, 5*time.Second)
+	before, err = awaitDownload(t.Context(), daemonAPI{base: base}, 5*time.Second)
 	if err != nil {
 		t.Fatalf("awaitDownload: %v", err)
 	}
 	if calls.Load() != 3 || before["next.csv"] {
 		t.Fatalf("calls = %d, before = %v; want the wait to poll until next.csv appeared", calls.Load(), before)
 	}
-	if name, err := newestDownload(t.Context(), base, before); err != nil || name != "next.csv" {
+	if name, err := newestDownload(t.Context(), daemonAPI{base: base}, before); err != nil || name != "next.csv" {
 		t.Fatalf("newestDownload = %q, %v; want next.csv", name, err)
 	}
 
 	// Nothing new within the window is the error the skill tells the agent to act on.
 	base, _ = downloadsServer(t, []downloadEntry{stale})
-	if _, err := awaitDownload(t.Context(), base, 20*time.Millisecond); !errors.Is(err, errDownloadWait) {
+	if _, err := awaitDownload(t.Context(), daemonAPI{base: base}, 20*time.Millisecond); !errors.Is(err, errDownloadWait) {
 		t.Fatalf("err = %v, want errDownloadWait", err)
 	}
 }
@@ -880,7 +904,7 @@ func TestDownloadsIntoADirectory(t *testing.T) {
 	t.Cleanup(srv.Close)
 	dir := t.TempDir()
 	var out bytes.Buffer
-	if err := pullDownload(t.Context(), &out, srv.URL, "export.csv", dir, false); err != nil {
+	if err := pullDownload(t.Context(), &out, daemonAPI{base: srv.URL}, "export.csv", dir, false); err != nil {
 		t.Fatalf("pull into an existing dir: %v", err)
 	}
 	if body, err := os.ReadFile(filepath.Join(dir, "export.csv")); err != nil || string(body) != "a,b\n" {
@@ -889,7 +913,7 @@ func TestDownloadsIntoADirectory(t *testing.T) {
 	if got := out.String(); got != "saved "+filepath.Join(dir, "export.csv")+" (4 bytes)\n" {
 		t.Fatalf("printed %q", got)
 	}
-	if err := pullDownload(t.Context(), &out, srv.URL, "export.csv", dir+"/", false); !errors.Is(err, errDestExists) {
+	if err := pullDownload(t.Context(), &out, daemonAPI{base: srv.URL}, "export.csv", dir+"/", false); !errors.Is(err, errDestExists) {
 		t.Fatalf("second pull into the dir: %v, want errDestExists on the file inside it", err)
 	}
 	for _, tc := range []struct{ dest, want string }{
@@ -940,5 +964,123 @@ func TestLogsDropNoise(t *testing.T) {
 	}, "\n")
 	if out.String() != want {
 		t.Fatalf("filtered logs:\n%s\nwant:\n%s", out.String(), want)
+	}
+}
+
+// fakeCluster logs every kubectl/helm call and reports one Running pod.
+const fakeCluster = `#!/bin/sh
+echo "$(basename "$0") $*" >> "$FAKE_CLUSTER_LOG"
+case "$*" in *"get pod"*) printf Running ;; esac
+`
+
+// An external k8s context refuses, before any helm call, every verb or flag
+// that would change the release, and `down` only closes the tunnel.
+func TestExternalK8sContextNeverChangesTheRelease(t *testing.T) {
+	for _, tc := range []struct {
+		args    []string
+		wantErr string // "" = succeeds
+	}{
+		{args: []string{"up", "--recreate"}, wantErr: "--recreate is refused"},
+		{args: []string{"up", "--purge-profile"}, wantErr: "--purge-profile is refused"},
+		{args: []string{"up", "--image", "ghcr.io/glim-sh/cuttle:0.1.0"}, wantErr: "--image is refused"},
+		{args: []string{"up", "--idle-timeout", "60"}, wantErr: "--idle-timeout is refused"},
+		{args: []string{"down", "--purge"}, wantErr: "--purge is refused"},
+		{args: []string{"purge-profile"}, wantErr: "purge-profile is refused"},
+		{args: []string{"down"}},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			bin, log := t.TempDir(), filepath.Join(t.TempDir(), "cluster.log")
+			for _, exe := range []string{"kubectl", "helm"} {
+				if err := os.WriteFile(filepath.Join(bin, exe), []byte(fakeCluster), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("FAKE_CLUSTER_LOG", log)
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			setSelectorEnv(t, config.EnvContext, "")
+			setSelectorEnv(t, config.EnvName, "")
+			withInstance(t, instanceFlags{})
+			cfg := &config.Config{Contexts: map[string]config.Context{
+				"shared": {Backend: config.BackendK8s, Namespace: "browser", Release: "cuttle", External: true},
+			}}
+			if err := cfg.Save(config.DefaultPath()); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { resetChangedFlags(rootCmd) })
+			var out bytes.Buffer
+			rootCmd.SetOut(&out)
+			rootCmd.SetErr(&out)
+			rootCmd.SetArgs(append([]string{"--context", "shared"}, tc.args...))
+			err := rootCmd.Execute()
+			switch {
+			case tc.wantErr == "" && err != nil:
+				t.Fatalf("err = %v\n%s", err, out.String())
+			case tc.wantErr == "" && !strings.Contains(out.String(), "closed the tunnel to context 'shared' "):
+				t.Fatalf("output: %q", out.String())
+			case tc.wantErr != "" && (!errors.Is(err, backend.ErrExternalRelease) || !strings.Contains(err.Error(), tc.wantErr) || !strings.Contains(err.Error(), "browser/cuttle")):
+				t.Fatalf("err = %v, want ErrExternalRelease with %q", err, tc.wantErr)
+			}
+			raw, _ := os.ReadFile(log)
+			if strings.Contains(string(raw), "helm ") {
+				t.Fatalf("helm ran:\n%s", raw)
+			}
+		})
+	}
+}
+
+func TestContextAddExternal(t *testing.T) {
+	_, cfg, err := runContextAdd(t, "shared", "--backend", "k8s", "--release", "cuttle", "--external")
+	if err != nil || !cfg.Contexts["shared"].External {
+		t.Fatalf("add --external: err=%v context=%+v", err, cfg.Contexts["shared"])
+	}
+	if _, _, err := runContextAdd(t, "box", "--backend", "ssh", "--host", "h", "--external"); !errors.Is(err, errExternalNotK8s) {
+		t.Fatalf("ssh --external: err = %v", err)
+	}
+	if _, _, err := runContextAdd(t, "shared", "--backend", "k8s", "--external", "--proxy", "socks5://p:1"); !errors.Is(err, errExternalProxy) {
+		t.Fatalf("--external --proxy: err = %v", err)
+	}
+}
+
+func TestSeedSelectionValidationAndStableMasking(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	cfg := &config.Config{DefaultContext: "first", Contexts: map[string]config.Context{
+		"first":  {Backend: config.BackendK8s, Namespace: "browser", Release: "browser", Seed: "alpha"},
+		"second": {Backend: config.BackendK8s, Namespace: "browser", Release: "browser", Seed: "beta"},
+	}}
+	if err := cfg.Save(config.DefaultPath()); err != nil {
+		t.Fatal(err)
+	}
+	withInstance(t, instanceFlags{contextSeed: "alpha"})
+	for _, name := range []string{"first", "second"} {
+		instance.contextName = name
+		_, _, ctx, _, err := resolve(commonFlags{}, defaultImage())
+		if err != nil || ctx.Seed != cfg.Contexts[name].Seed {
+			t.Fatalf("%+v %v", ctx, err)
+		}
+	}
+	if got := strings.Join(maskExecArgv([]string{"echo"}), " "); !strings.Contains(got, "--seed alpha --") {
+		t.Fatal(got)
+	}
+	for _, seed := range []string{"../alpha", "__default__", "logs", "state", "alpha;echo", "Upper"} {
+		instance.seed = seed
+		if _, _, _, _, err := resolve(commonFlags{}, defaultImage()); !errors.Is(err, errInvalidSeed) {
+			t.Fatalf("seed %q: %v", seed, err)
+		}
+	}
+	instance.seed = "main"
+	if got := selectedSeed(); got != "" {
+		t.Fatal(got)
+	}
+}
+
+func TestSeedRefusesInstanceWideCommands(t *testing.T) {
+	withInstance(t, instanceFlags{seed: "alpha"})
+	root := newRootCmd()
+	down := newDownCmd()
+	root.AddCommand(down)
+	if err := root.PersistentPreRunE(down, nil); !errors.Is(err, errInvalidSeed) {
+		t.Fatal(err)
 	}
 }

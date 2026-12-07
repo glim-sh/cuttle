@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -250,18 +251,6 @@ func TestLocalStartFreshRun(t *testing.T) {
 	}
 }
 
-// ephemeralPort returns a currently-free loopback TCP port.
-func ephemeralPort(t *testing.T) int {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := l.Addr().(*net.TCPAddr).Port
-	_ = l.Close()
-	return p
-}
-
 // A fresh start whose host CDP/VNC port is already held by a foreign process
 // (another context's ssh tunnel, a stale container) must fail with a conflict -
 // OrbStack does not error on the colliding publish, so cuttle detects it itself.
@@ -274,15 +263,23 @@ func TestLocalStartDetectsHostPortCollision(t *testing.T) {
 	defer func() { _ = busy.Close() }()
 	busyPort := busy.Addr().(*net.TCPAddr).Port
 
-	l := &Local{runner: &mockRunner{respond: dockerAbsent}, name: "cuttle", cdpPort: busyPort, vncPort: ephemeralPort(t), image: "img:1", portInUse: hostPortInUse}
+	l := &Local{runner: &mockRunner{respond: dockerAbsent}, name: "cuttle", cdpPort: busyPort, vncPort: 6080, image: "img:1", portInUse: hostPortInUse}
 	if err := l.ensureHostPortsFree(context.Background(), false); err == nil {
 		t.Fatal("expected a conflict when the CDP host port is already bound")
 	}
 
-	// Both ports free: the check passes.
-	l.cdpPort = ephemeralPort(t)
+	// A released ephemeral port can be claimed by another parallel test.
+	l.cdpPort = 9222
+	var checked []int
+	l.portInUse = func(_ context.Context, port int) error {
+		checked = append(checked, port)
+		return nil
+	}
 	if err := l.ensureHostPortsFree(context.Background(), false); err != nil {
 		t.Fatalf("free ports should pass: %v", err)
+	}
+	if !slices.Equal(checked, []int{l.cdpPort, l.vncPort}) {
+		t.Fatalf("checked ports = %v, want CDP and VNC", checked)
 	}
 }
 
@@ -669,8 +666,8 @@ func TestK8sReachPortForward(t *testing.T) {
 	if !slices.Equal(pf[:6], []string{"kubectl", "--context", "kind", "-n", "browser", "port-forward"}) {
 		t.Fatalf("port-forward prefix: %v", pf)
 	}
-	if !slices.Contains(pf, "svc/cuttle") {
-		t.Fatalf("missing svc target: %v", pf)
+	if !slices.Contains(pf, "deploy/cuttle") {
+		t.Fatalf("missing deployment target: %v", pf)
 	}
 	if !strings.HasSuffix(pf[len(pf)-2], ":9222") || !strings.HasSuffix(pf[len(pf)-1], ":6080") {
 		t.Fatalf("port mappings: %v", pf[len(pf)-2:])
@@ -692,6 +689,126 @@ func TestK8sReachPinnedPorts(t *testing.T) {
 	if pf[len(pf)-2] != "9333:9222" || pf[len(pf)-1] != "6081:6080" {
 		t.Fatalf("port-forward should use pinned local ports: %v", pf[len(pf)-2:])
 	}
+}
+
+// A k8s forward targets the Deployment, so kubectl dials the pod's loopback,
+// where a remote-mode release binds CDP and its Service has no CDP port; a
+// context with a vnc_url forwards no viewer, which in remote mode has no port.
+func TestK8sForwardTargetsTheDeployment(t *testing.T) {
+	for _, tc := range []struct {
+		release, vncURL, target string
+		ports                   []string
+		vnc                     int
+	}{
+		{"cuttle-mac", "", "deploy/cuttle-mac", []string{"9333:9222", "6081:6080"}, 6081},
+		{"browser", "", "deploy/browser-cuttle", []string{"9333:9222", "6081:6080"}, 6081},
+		{"cuttle-mac", "https://cuttle-mac.example/", "deploy/cuttle-mac", []string{"9333:9222"}, 0},
+	} {
+		ctx := k8sContext()
+		ctx.Release, ctx.VNCURL = tc.release, tc.vncURL
+		b, err := New("cuttle", "ctx", ctx, &mockRunner{}, 9222, 6080, "img")
+		if err != nil {
+			t.Fatal(err)
+		}
+		k, _ := b.(*K8s)
+		args, vnc := k.forwardArgs(9333, 6081)
+		want := append([]string{"--context", "kind", "-n", "browser", "port-forward", tc.target}, tc.ports...)
+		if !slices.Equal(args, want) || vnc != tc.vnc {
+			t.Fatalf("%s vnc_url %q: %v (viewer %d), want %v (viewer %d)", tc.release, tc.vncURL, args, vnc, want, tc.vnc)
+		}
+		r := &mockRunner{}
+		k.runner = r
+		ep, release, err := k.Reach(context.Background(), 9333, 6081)
+		if err != nil {
+			t.Fatal(err)
+		}
+		release()
+		if ep.VNCPort != tc.vnc || ep.HandoffURL != tc.vncURL || !slices.Equal(r.started[0][1:], want) {
+			t.Fatalf("%s vnc_url %q: Reach %+v %v", tc.release, tc.vncURL, ep, r.started[0])
+		}
+	}
+}
+
+// An external k8s context attaches to a release someone else manages: no helm
+// on PATH is needed and none is ever run; Start only checks the Deployment is
+// ready, and every change to the release is refused.
+func TestK8sExternalNeverRunsHelm(t *testing.T) {
+	external := func(respond func(string, []string) Result) (*K8s, *mockRunner) {
+		ctx := k8sContext()
+		ctx.External = true
+		r := &mockRunner{respond: respond, absent: map[string]bool{"helm": true}}
+		return newK8s(ctx, r), r
+	}
+	readyReplicas := func(stdout string, code int) func(string, []string) Result {
+		return func(string, []string) Result { return Result{Stdout: stdout, Code: code, Stderr: "NotFound"} }
+	}
+	noHelm := func(t *testing.T, r *mockRunner) {
+		t.Helper()
+		if c := r.lastCall("helm"); c != nil {
+			t.Fatalf("helm ran on an external context: %v", c)
+		}
+	}
+
+	t.Run("start on a ready release", func(t *testing.T) {
+		k, r := external(readyReplicas("1", 0))
+		if err := k.Start(context.Background(), StartOpts{}); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		assertArgv(t, r.lastCall("kubectl", "--context"), []string{
+			"kubectl", "--context", "kind", "-n", "browser",
+			"get", "deploy", "cuttle", "-o", "jsonpath={.status.readyReplicas}",
+		})
+		noHelm(t, r)
+	})
+	for _, tc := range []struct {
+		name, stdout string
+		code         int
+	}{
+		{"missing", "", 1},
+		{"not ready", "", 0},
+		{"zero ready", "0", 0},
+	} {
+		t.Run("start refuses a "+tc.name+" release", func(t *testing.T) {
+			k, r := external(readyReplicas(tc.stdout, tc.code))
+			err := k.Start(context.Background(), StartOpts{})
+			if !errors.Is(err, ErrExternalRelease) || !strings.Contains(err.Error(), "browser/cuttle") {
+				t.Fatalf("err = %v, want ErrExternalRelease naming browser/cuttle", err)
+			}
+			noHelm(t, r)
+		})
+	}
+	t.Run("start refuses options that change the release", func(t *testing.T) {
+		for _, opts := range []StartOpts{{Recreate: true}, {PurgeProfile: true}, {Image: "x:1"}, {Proxy: "socks5://p:1"}, {Ephemeral: true}} {
+			k, r := external(readyReplicas("1", 0))
+			if err := k.Start(context.Background(), opts); !errors.Is(err, ErrExternalRelease) {
+				t.Fatalf("%+v: err = %v, want ErrExternalRelease", opts, err)
+			}
+			if len(r.calls) != 0 {
+				t.Fatalf("%+v: ran %v before refusing", opts, r.calls)
+			}
+		}
+	})
+	t.Run("stop leaves the release alone", func(t *testing.T) {
+		k, r := external(nil)
+		if err := k.Stop(context.Background(), false); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+		if len(r.calls) != 0 {
+			t.Fatalf("stop ran %v", r.calls)
+		}
+	})
+	t.Run("purges are refused", func(t *testing.T) {
+		k, r := external(nil)
+		if err := k.Stop(context.Background(), true); !errors.Is(err, ErrExternalRelease) {
+			t.Fatalf("Stop(purge): err = %v", err)
+		}
+		if err := k.PurgeProfileVolume(context.Background()); !errors.Is(err, ErrExternalRelease) {
+			t.Fatalf("PurgeProfileVolume: err = %v", err)
+		}
+		if len(r.calls) != 0 {
+			t.Fatalf("a refused purge ran %v", r.calls)
+		}
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -971,8 +1088,83 @@ func TestDirectReachUsesConfigURLs(t *testing.T) {
 		t.Fatalf("Reach: %v", err)
 	}
 	defer release()
-	if ep.CDPHost != "cuttle.example" || ep.CDPPort != 9222 || ep.VNCPort != 6080 {
+	if ep.CDPHost != "cuttle.example" || ep.CDPPort != 9222 || ep.VNCPort != 6080 ||
+		ep.ViewerURL != "https://cuttle.example:6080/" {
 		t.Fatalf("endpoint: %+v", ep)
+	}
+}
+
+func TestDirectViewerLink(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://cuttle.example/viewer": "https://cuttle.example/viewer/",
+		"http://127.0.0.1:6080/":        "http://127.0.0.1:6080/",
+	} {
+		d, err := newDirect(config.Context{Backend: config.BackendDirect, CDPURL: "http://cuttle.example:9222", VNCURL: in})
+		if err != nil || d.vncURL != want {
+			t.Fatalf("vnc_url %q: got %q, %v; want %q", in, d.vncURL, err, want)
+		}
+	}
+	if _, err := newDirect(config.Context{Backend: config.BackendDirect, CDPURL: "http://cuttle.example:9222", VNCURL: "file://cuttle.example/x"}); err == nil {
+		t.Fatal("a non-http vnc_url must be refused")
+	}
+}
+
+func TestHandoffLink(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://cuttle.example":        "https://cuttle.example/",
+		"https://cuttle.example/view":   "https://cuttle.example/view/",
+		"http://127.0.0.1:6080":         "http://127.0.0.1:6080/",
+		"http://localhost:6080/":        "http://localhost:6080/",
+		"http://[::1]:6080/":            "http://[::1]:6080/",
+		"http://cuttle.localhost:6080/": "http://cuttle.localhost:6080/",
+	} {
+		if got, err := HandoffLink(in); err != nil || got != want {
+			t.Fatalf("HandoffLink(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	// Off loopback a plain-http viewer cannot run (no secure context), so a link
+	// handed to a person must be https.
+	for _, bad := range []string{"http://cuttle.example/", "http://192.168.1.5:6080/", "file://cuttle.example/x", "ftp://cuttle.example/"} {
+		if _, err := HandoffLink(bad); err == nil {
+			t.Fatalf("HandoffLink(%q) should be refused", bad)
+		}
+	}
+}
+
+// A k8s or ssh context's vnc_url rides every endpoint the backend yields - the
+// ephemeral Reach and the standing tunnel's - as the handoff link, beside the
+// local tunnel viewer; unset, the endpoint carries none.
+func TestTunneledBackendsCarryTheHandoffURL(t *testing.T) {
+	const published = "https://cuttle.example/"
+	k8s, ssh := k8sContext(), config.Context{Backend: config.BackendSSH, Host: "user@box.example"}
+	for _, base := range []config.Context{k8s, ssh} {
+		for vncURL, want := range map[string]string{"": "", "https://cuttle.example": published} {
+			ctx := base
+			ctx.VNCURL = vncURL
+			b, err := New("cuttle", "ctx", ctx, &mockRunner{}, 9222, 6080, "img")
+			if err != nil {
+				t.Fatalf("%s New: %v", ctx.Backend, err)
+			}
+			ep, release, err := b.Reach(context.Background(), 0, 0)
+			if err != nil {
+				t.Fatalf("%s Reach: %v", ctx.Backend, err)
+			}
+			release()
+			if ep.HandoffURL != want || ep.ViewerURL != "" || ep.VNCHost != loopbackHost {
+				t.Fatalf("%s vnc_url %q: endpoint %+v, want handoff %q beside the loopback viewer", ctx.Backend, vncURL, ep, want)
+			}
+		}
+		bad := base
+		bad.VNCURL = "http://cuttle.example/"
+		if _, err := New("cuttle", "ctx", bad, &mockRunner{}, 9222, 6080, "img"); err == nil || !strings.Contains(err.Error(), "vnc_url") {
+			t.Fatalf("%s: a plain-http off-loopback vnc_url must be refused, got %v", base.Backend, err)
+		}
+	}
+	if ep := tunnelEndpoint(tunnelSpec{cdpPort: 9222, vncPort: 6080, handoffURL: published}); ep.HandoffURL != published {
+		t.Fatalf("standing tunnel endpoint dropped the handoff link: %+v", ep)
+	}
+	if ep := tunnelEndpoint(tunnelSpec{cdpPort: 9222, vncPort: 6080}); ep.HandoffURL != "" {
+		t.Fatalf("unset vnc_url must leave the standing endpoint without one: %+v", ep)
 	}
 }
 
@@ -1554,9 +1746,13 @@ func TestTunnelReachesInstance(t *testing.T) {
 	}
 	t.Run("a daemon that names no host cannot be told apart", func(t *testing.T) {
 		t.Parallel()
-		spec := tunnelSpec{cdpPort: ephemeralPort(t), instanceHost: func(context.Context) string { return "abc123" }}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"active":0}`))
+		}))
+		t.Cleanup(srv.Close)
+		spec := tunnelSpec{cdpPort: srv.Listener.Addr().(*net.TCPAddr).Port, instanceHost: func(context.Context) string { return "abc123" }}
 		if !tunnelReachesInstance(context.Background(), spec) {
-			t.Fatal("a silent port must not be reported as foreign")
+			t.Fatal("a daemon without a hostname must not be reported as foreign")
 		}
 	})
 }

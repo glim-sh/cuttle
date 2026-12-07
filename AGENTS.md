@@ -14,7 +14,7 @@ font-renaming stage is separate and does not ship.
   `cmd/cuttle/` - CLI entrypoint. `internal/` - the packages (cli incl. the
   embedded SKILL.md, serve daemon, fingerprint arg-builder, backend, cdp,
   config, jev, mask - credential scrubbing for printed/logged text - plus the
-  atomicfile and xdg helpers). Go 1.26, gofumpt, golangci-lint v2, just.
+  atomicfile and xdg helpers). Go 1.27, gofumpt, golangci-lint v2, just.
   Module: `github.com/glim-sh/cuttle`.
 - Run `lefthook install` when setting up a clone: `lefthook.yml` does nothing
   until its hooks are written into `.git/hooks`, so `just check` and the
@@ -31,8 +31,8 @@ font-renaming stage is separate and does not ship.
   mid-state. `--mock` runs the whole loop with no API key, which is how the tests
   exercise it; the key comes from `CUTTLE_TYPESAFE_API_KEY` and nowhere else.
 - `ops/docker/` - the container build assets: `Dockerfile` (stealth-Chromium
-  runtime + headed Xvfb/openbox + KasmVNC; multi-arch, amd64 = Windows persona,
-  arm64 = macOS persona), `bin/` (entrypoint + VNC viewer), `winfonts/README.md`
+  runtime + headed Xvfb/openbox + the Selkies takeover viewer; multi-arch, amd64 = Windows persona,
+  arm64 = macOS persona), `bin/` (entrypoint + persona keymap), `winfonts/README.md`
   (how the metric-compatible free font packs are built and renamed) and the
   metrics tables those packs are stamped with (`macfonts/metrics.json`,
   `winfonts/metrics.json`).
@@ -46,7 +46,9 @@ font-renaming stage is separate and does not ship.
 - `docs/` - `OPERATING.md` (install, backends, ports, multi-profile mode,
   secrets, deployment - the operator half, kept deliberately OUT of the embedded
   SKILL.md so agents do not pay for it every session), `THIRD-PARTY.md`,
-  `plans/` (dated design plans), `2608-18-improvements-issues-research/`, plus
+  `plans/` (dated design plans), `2608-18-improvements-issues-research/`,
+  `2611-04-remote-driving-research/` (remote CDP/MCP driving, egress and viewer
+  measurements), plus
   the kept post-mortem of the removed macOS backend.
 - `docs/knowledge/` - the OKF knowledge bundle (decisions and findings with
   rationale and evidence). Load the `okf-project-knowledge-base` skill (if

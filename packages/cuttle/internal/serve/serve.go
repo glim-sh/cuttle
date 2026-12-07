@@ -76,13 +76,8 @@ const (
 	readHeaderLimit   = 10 * time.Second
 )
 
-// serveMode decides what a connection's ?fingerprint= means. Session mode is
-// the default and the CLI's only mode: the container IS one browser, every
-// attach lands on the reserved default seed, and a seeded request is refused so
-// an agent can never quietly land on a second cookie jar (and a human in the
-// viewer never has two windows to confuse). Pool mode is the headless many-
-// identities server: a seed is required, so a bare discovery GET can no longer
-// spawn an unproxied default browser.
+// Session mode defaults to main and admits principal-bound seeds. Pool mode
+// requires a seed or configured default, preventing accidental direct-egress launches.
 type serveMode string
 
 const (
@@ -103,6 +98,7 @@ func validSeed(seed string) bool {
 
 // serveConfig holds the parsed cuttle serve flags.
 type serveConfig struct {
+	remote          remoteConfig
 	mode            serveMode
 	port            int
 	headless        bool
@@ -117,6 +113,9 @@ type serveConfig struct {
 	ephemeral       bool
 	humanize        bool
 	allowContexts   bool
+
+	allowOnionSelfSigned bool
+
 	// blockThirdPartyCookies re-blocks third-party cookies. Off by default: a
 	// cuttle profile matches stock Chrome, which allows them outside incognito.
 	blockThirdPartyCookies bool
@@ -126,6 +125,12 @@ type serveConfig struct {
 // --headless is intentionally absent: the image always passes it explicitly, so
 // it has no env override.
 var serveEnv = map[string]string{
+	"allow-onion-self-signed":   "CUTTLE_ALLOW_ONION_SELF_SIGNED",
+	"remote-listen":             "CUTTLE_REMOTE_LISTEN",
+	"public-url":                "CUTTLE_PUBLIC_URL",
+	"principals-file":           "CUTTLE_PRINCIPALS_FILE",
+	"viewer-upstream":           "CUTTLE_VIEWER_UPSTREAM",
+	"trust-network-peers":       "CUTTLE_TRUST_NETWORK_PEERS",
 	"mode":                      modeEnv,
 	"port":                      "CUTTLE_PORT",
 	"data-dir":                  dataDirEnv,
@@ -156,14 +161,20 @@ func newServeCmd() *cobra.Command {
 		},
 	}
 	f := cmd.Flags()
-	f.String("mode", string(modeSession), `"session" (default): one browser per container, ?fingerprint= refused; "pool": one browser per ?fingerprint= seed, which every connection must carry`)
+	f.String("remote-listen", "", "authenticated remote HTTP listen address (disabled when empty)")
+	f.String("public-url", "", "public HTTPS origin for remote links")
+	f.String("principals-file", "", "file of principal names and SHA-256 bearer hashes")
+	f.String("viewer-upstream", "unix:/tmp/cuttle-viewer/viewer.sock", "the viewer the remote listener serves at /: unix:/socket/path or a loopback http://host:port")
+	f.Bool("trust-network-peers", false, "on the remote listener, serve the viewer and raw CDP (/json, /devtools) without a credential to any peer outside the pod; only safe when the remote port is reachable solely through an authenticated ingress")
+	f.String("mode", string(modeSession), `"session" (default): main browser plus principal-bound ?fingerprint= seeds; "pool": one browser per ?fingerprint= seed, which every connection must carry`)
 	f.Int("port", defaultPort, "CDP listen port")
 	f.String("data-dir", "", "per-seed profile storage dir (default: /data in a container, else the XDG data dir)")
-	f.String("idle-timeout", "", `seconds of no CDP activity before an idle per-seed browser is closed; "0" = off`)
+	f.String("idle-timeout", "", `seconds before an idle seed closes (session default: 900, main stays up; pool default: off); "0" = off`)
 	f.String("screen", "", "screen size the browser claims and is sized to, WxH from the persona's table ("+strings.Join(fingerprint.ScreenOptions(), ", ")+"); session mode defaults to the largest, pool mode to one per seed")
 	f.String("proxy", "", "default proxy URL applied to every seed")
 	f.Bool("ephemeral", false, "use a fresh scratch profile dir per session (nothing persists)")
 	f.Bool("keep-profile", false, "preserve per-seed profile dirs across sessions")
+	f.Bool("allow-onion-self-signed", false, "accept TLS certificate errors only for .onion hosts (requires trusted Tor routing)")
 	f.Bool("humanize", true, "rewrite CDP Input events into human-like motion (curved, Fitts-timed mouse; skewed timing) so interactions defeat behavioral detection; on by default, disable with --humanize=false or CUTTLE_HUMANIZE=0")
 	f.Bool("allow-context-creation", false, "let drivers call Target.createBrowserContext instead of rejecting it; for stacks whose browser.newContext() is not optional. Identity is a launch flag, so every context still inherits the seed's fingerprint/proxy/geo")
 	f.Bool("block-third-party-cookies", false, "block third-party cookies. Off by default so a seed matches stock Chrome, which allows them outside incognito; embedded SSO, silent token refresh and some payment/captcha challenges need them. Turn on for a privacy-hardened profile, accepting that those flows may load but never finish")
@@ -218,10 +229,19 @@ func serveConfigFromFlags(fs *pflag.FlagSet) (serveConfig, error) {
 	if err := applyEnvFallback(fs); err != nil {
 		return serveConfig{}, err
 	}
+	var remote remoteConfig
+	remote.listen, _ = fs.GetString("remote-listen")
+	remote.publicURL, _ = fs.GetString("public-url")
+	remote.principalsFile, _ = fs.GetString("principals-file")
+	remote.viewerUpstream, _ = fs.GetString("viewer-upstream")
+	remote.trustNetworkPeers, _ = fs.GetBool("trust-network-peers")
 	modeStr, _ := fs.GetString("mode")
 	mode := serveMode(modeStr)
 	if mode != modeSession && mode != modePool {
 		return serveConfig{}, errInvalidMode
+	}
+	if err := remote.validate(mode); err != nil {
+		return serveConfig{}, err
 	}
 	port, _ := fs.GetInt("port")
 	headless, _ := fs.GetBool("headless")
@@ -229,6 +249,7 @@ func serveConfigFromFlags(fs *pflag.FlagSet) (serveConfig, error) {
 	proxy, _ := fs.GetString("proxy")
 	ephemeral, _ := fs.GetBool("ephemeral")
 	humanize, _ := fs.GetBool("humanize")
+	allowOnionSelfSigned, _ := fs.GetBool("allow-onion-self-signed")
 	allowContexts, _ := fs.GetBool("allow-context-creation")
 	blockThirdPartyCookies, _ := fs.GetBool("block-third-party-cookies")
 	keepProfile, _ := fs.GetBool("keep-profile")
@@ -240,6 +261,9 @@ func serveConfigFromFlags(fs *pflag.FlagSet) (serveConfig, error) {
 	timezone, _ := fs.GetString("fingerprint-timezone")
 
 	idle := time.Duration(0)
+	if mode == modeSession {
+		idle = 15 * time.Minute
+	}
 	if idleStr, _ := fs.GetString("idle-timeout"); idleStr != "" {
 		d, err := parseIdleTimeout(idleStr)
 		if err != nil {
@@ -250,15 +274,6 @@ func serveConfigFromFlags(fs *pflag.FlagSet) (serveConfig, error) {
 	if dataDir == "" {
 		dataDir = defaultDataDir(defaultEnvProbe())
 	}
-	// Session mode runs ONE browser, and it is what the person in the viewer is
-	// looking at: reaping it on idle would empty their screen until something
-	// attached again. The flag reaps per-seed browsers in a pool, so it is
-	// ignored here rather than obeyed or refused - an operator who sets it on a
-	// shared server should not have the daemon fail to start over it.
-	if idle > 0 && mode == modeSession {
-		logWarn("--idle-timeout is ignored in session mode: the one browser stays up for the viewer (use --mode=pool for per-seed reaping)")
-		idle = 0
-	}
 	screen, _ := fs.GetString("screen")
 	if screen != "" {
 		if err := fingerprint.ValidScreen(screen); err != nil {
@@ -268,6 +283,7 @@ func serveConfigFromFlags(fs *pflag.FlagSet) (serveConfig, error) {
 		screen = fingerprint.LargestScreen()
 	}
 	return serveConfig{
+		remote:          remote,
 		screen:          screen,
 		mode:            mode,
 		port:            port,
@@ -283,6 +299,7 @@ func serveConfigFromFlags(fs *pflag.FlagSet) (serveConfig, error) {
 		humanize:        humanize,
 		allowContexts:   allowContexts,
 
+		allowOnionSelfSigned:   allowOnionSelfSigned,
 		blockThirdPartyCookies: blockThirdPartyCookies,
 	}, nil
 }
@@ -300,7 +317,7 @@ func run(ctx context.Context, cfg serveConfig, passthrough []string) error {
 	closeLog := startFileLogging(cfg)
 	defer closeLog()
 
-	// `cuttle pw` execs the bundled driver with this dir as its cwd. The exec
+	// An unseeded `cuttle pw` execs the bundled driver with this dir as its cwd. The exec
 	// creates it too when missing, but `cuttle downloads` lists it from here on.
 	_ = os.MkdirAll(driverDownloadsDir(cfg.dataDir), 0o700)
 
@@ -311,29 +328,55 @@ func run(ctx context.Context, cfg serveConfig, passthrough []string) error {
 	}
 
 	host := bindHost(defaultEnvProbe())
+	if cfg.remote.listen != "" {
+		host = "127.0.0.1"
+	}
 	httpServer := &http.Server{
 		Addr:              net.JoinHostPort(host, strconv.Itoa(cfg.port)),
 		Handler:           m.routes(),
 		ReadHeaderTimeout: readHeaderLimit,
 	}
 
+	var rem *remote
+	upstreamHost := "cuttle-" + newLeaseToken()
+	if cfg.remote.listen != "" {
+		rem, err = newRemote(m, cfg.remote, "http://127.0.0.1:"+strconv.Itoa(playwrightMCPPort)+"/mcp", upstreamHost, cdpBrowser{pool: pool})
+		if err != nil {
+			return err
+		}
+		defer rem.close()
+		httpServer.Handler = refuseBrowserRequests(httpServer.Handler)
+	}
+
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	pool.baseCtx = ctx
+	if rem != nil {
+		wireSeeds(ctx, cfg, pool, rem)
+		defer rem.mcp.children.close()
+	}
 	pool.startSupervisor(ctx)
 
 	logInfo("CDP multiplexer starting on %s:%d", host, cfg.port)
 	logSessionIdentity(cfg)
 	warnWideBind(host, cfg.port)
 	warnSmallShm(defaultEnvProbe())
-	serveErr := make(chan error, 1)
-	go func() {
-		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	serveErr := make(chan error, 2)
+	listen := func(srv *http.Server) {
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serveErr <- err
 			return
 		}
 		serveErr <- nil
-	}()
+	}
+	go listen(httpServer)
+	var remoteServer *http.Server
+	if rem != nil {
+		remoteServer = rem.server()
+		go rem.principals.watch(ctx, cfg.remote.principalsFile, rem.revoke)
+		logInfo("remote listener starting on %s for %s", cfg.remote.listen, cfg.remote.publicURL)
+		go listen(remoteServer)
+	}
 
 	select {
 	case err := <-serveErr:
@@ -348,8 +391,29 @@ func run(ctx context.Context, cfg serveConfig, passthrough []string) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 	defer cancel()
 	_ = httpServer.Shutdown(shutdownCtx)
+	if remoteServer != nil {
+		_ = remoteServer.Shutdown(shutdownCtx)
+	}
 	pool.shutdown()
 	return nil
+}
+
+// wireSeeds connects the principal-bound seeds to the pool, the per-seed MCP
+// children and the window handover. It runs before either listener accepts, so
+// the first request already sees the bound seeds.
+func wireSeeds(ctx context.Context, cfg serveConfig, pool *chromePool, rem *remote) {
+	children := newChildTable(ctx, cfg.dataDir, cfg.port, pool.launch.allocPort)
+	rem.mcp.children = children
+	rem.principals.bindSeeds = pool.SetBoundSeeds
+	pool.SetBoundSeeds(rem.principals.seeds())
+	// One display shows every seed's window, so an open viewer pins whichever
+	// seed is in front or holds the focus, not only the seed it was minted for.
+	pool.SetBusyCheck(func(k string) bool {
+		return rem.seedBusy(k) || children.busy(k) || (rem.viewing() && pool.onDisplay(k))
+	})
+	rem.raiseSeed = pool.raiseSeed
+	// Must not run under pool.mu: getOrLaunch calls it after releasing it.
+	pool.afterLaunch = func(_ string) { pool.restoreFrontSeed(ctx) }
 }
 
 // logSessionIdentity states whether the session browser's identity outlives a

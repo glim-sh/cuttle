@@ -95,7 +95,12 @@ func (m *multiplexer) handleWSSeed(w http.ResponseWriter, r *http.Request) {
 		writeLaunchError(w, err)
 		return
 	}
-	m.serveWS(w, r, cp, seed, "CDP seed="+seed+" ["+path+"]", path)
+	seedKey, lerr := m.pool.seedKeyFor(seed)
+	if lerr != nil {
+		writeLaunchError(w, lerr)
+		return
+	}
+	m.serveWS(w, r, cp, seedKey, "CDP seed="+seed+" ["+path+"]", path)
 }
 
 func (m *multiplexer) handleWSDefault(w http.ResponseWriter, r *http.Request) {
@@ -235,6 +240,7 @@ func proxyCDPWebsocket(ctx context.Context, clientWS *websocket.Conn, target, la
 	clientLeaving := false
 
 	// preprocessClient applies the client->browser guardrails to one frame:
+	// preventTargetFocusSteal opens a new target in the background;
 	// blockContextCreation answers and drops it; the humanizer may replace an
 	// Input.* command with a motion sequence it answers itself; proxy-auth rewrites
 	// Fetch.enable. done=true means the frame was fully handled - do not forward.
@@ -242,6 +248,7 @@ func proxyCDPWebsocket(ctx context.Context, clientWS *websocket.Conn, target, la
 		if typ != websocket.MessageText {
 			return data, false
 		}
+		data = preventTargetFocusSteal(data)
 		if allowContexts {
 			data = stripContextIdentityOverrides(data)
 		} else if blocked, resp := blockContextCreation(data); blocked {
@@ -708,6 +715,15 @@ func watchDialogs(ctx context.Context, port int) *dialogWatch {
 	return w
 }
 
+// autoAttachPages is the Target.setAutoAttach params that attach a session to
+// every page under it, flat, without pausing a new one.
+func autoAttachPages() map[string]any {
+	return map[string]any{
+		"autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true,
+		cdpFilter: []any{map[string]any{cdpType: targetPage}},
+	}
+}
+
 // run attaches to every page, current and future, enables Page on each and
 // tracks their dialogs until the browser connection ends.
 func (w *dialogWatch) run(ctx context.Context, ws *websocket.Conn) {
@@ -715,10 +731,7 @@ func (w *dialogWatch) run(ctx context.Context, ws *websocket.Conn) {
 	w.mu.Lock()
 	w.ws = ws
 	w.mu.Unlock()
-	w.send(ctx, "", "Target.setAutoAttach", map[string]any{
-		"autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true,
-		"filter": []any{map[string]any{"type": targetPage}},
-	})
+	w.send(ctx, "", "Target.setAutoAttach", autoAttachPages())
 	for {
 		_, data, err := ws.Read(ctx)
 		if err != nil {
@@ -1089,4 +1102,34 @@ func asInt(v any) (int64, bool) {
 		return 0, false
 	}
 	return i, true
+}
+
+func preventTargetFocusSteal(data []byte) []byte {
+	if !bytes.Contains(data, []byte("Target.createTarget")) {
+		return data
+	}
+	msg, ok := decodeCDP(data)
+	if !ok || asString(msg[cdpMethod]) != "Target.createTarget" {
+		return data
+	}
+	params, _ := msg[cdpParams].(map[string]any)
+	if params == nil {
+		if raw, exists := msg[cdpParams]; exists && raw != nil {
+			return data
+		}
+		params = map[string]any{}
+		msg[cdpParams] = params
+	}
+	if _, exists := params["focus"]; exists {
+		return data
+	}
+	if _, exists := params["background"]; exists {
+		return data
+	}
+	params["focus"] = false
+	out, err := json.Marshal(msg)
+	if err != nil {
+		return data
+	}
+	return out
 }

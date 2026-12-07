@@ -122,6 +122,10 @@ func TestCountingExecerCountsEveryExec(t *testing.T) {
 type fakeClientDriver struct{ dir string }
 
 func (d fakeClientDriver) ExecCommand(_ string, argv []string) (string, []string) {
+	argv = unwrapMaskArgv(argv)
+	if argv[0] == "env" {
+		argv = argv[3:]
+	}
 	if argv[0] == "node" {
 		const client = `cd "$0" || exit 2
 echo start >> starts
@@ -138,8 +142,9 @@ while IFS= read -r line; do
          echo '{"isError":true,"text":"The browser '"'cuttle'"' is not open, please run open first\\n"}'
        else echo '{"text":"ok\\n"}'; fi ;;
   esac
-done`
-		return "sh", []string{"-c", client, d.dir}
+done
+echo drained > drained`
+		return framedTestCommand([]string{"sh", "-c", client, d.dir})
 	}
 	const execed = `cd "$0" || exit 2
 echo "exec $*" >> calls
@@ -312,5 +317,35 @@ func TestPersistentDriverCancelRestarts(t *testing.T) {
 	}
 	if strings.Contains(fake.read(t, "calls"), "exec") {
 		t.Error("the canceled verb was re-run through exec")
+	}
+}
+
+func TestPersistentDriverCloseDrainsInput(t *testing.T) {
+	t.Parallel()
+	fake := fakeClientDriver{t.TempDir()}
+	d := &persistentDriver{ex: fake}
+	t.Cleanup(d.close)
+	if _, err := d.run(t.Context(), []string{driverPlaywright, "snapshot"}); err != nil {
+		t.Fatal(err)
+	}
+	d.close()
+	if got := fake.read(t, "drained"); got != "drained\n" {
+		t.Fatalf("graceful close = %q", got)
+	}
+}
+
+func TestSeedPersistentDriverKeepsItsClient(t *testing.T) {
+	withInstance(t, instanceFlags{seed: "alpha"})
+	fake, run := newFakeClient(t)
+	for range 2 {
+		if _, err := run(t.Context(), "snapshot"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls := fake.read(t, "calls"); strings.Contains(calls, "-s=") || strings.Contains(calls, "exec") {
+		t.Fatal(calls)
+	}
+	if starts := fake.read(t, "starts"); strings.Count(starts, "start") != 1 {
+		t.Fatal(starts)
 	}
 }

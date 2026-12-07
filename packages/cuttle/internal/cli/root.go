@@ -3,6 +3,8 @@
 package cli
 
 import (
+	"fmt"
+
 	"github.com/spf13/cobra"
 )
 
@@ -17,15 +19,28 @@ const devVersion = "dev"
 // const initializer keeps it a valid `-X ...cli.version=X` target.
 var version = devVersion
 
-func cliVersion() string { return version }
+// Version returns the build-stamped version shared by the CLI and daemon.
+func Version() string { return version }
 
 func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:           "cuttle",
 		Short:         "A browser for agents: websites do not block it, logins persist, a person can take over",
-		Version:       cliVersion(),
+		Version:       Version(),
 		SilenceUsage:  true,
 		SilenceErrors: true,
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			if instance.seed == "" {
+				return nil
+			}
+			for c := cmd; c.Parent() != nil; c = c.Parent() {
+				switch c.Name() {
+				case "playwright-cli", "secret", "downloads", "auth", "open", "jev-browse", "mask-exec":
+					return nil
+				}
+			}
+			return fmt.Errorf("%w: --seed is only supported by browser commands", errInvalidSeed)
+		},
 	}
 	// --context/--name select the instance, not the verb, so they live here and
 	// every subcommand inherits them.

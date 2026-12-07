@@ -349,7 +349,7 @@ case "$*" in *missing*) exit 1 ;; esac
 func fakeDockerOnPath(t *testing.T, lease string) string {
 	t.Helper()
 	bin := t.TempDir()
-	for name, body := range map[string]string{"docker": fakeDocker, "curl": fakeCurl, driverPlaywright: fakeDriver} {
+	for name, body := range map[string]string{"docker": fakeDocker, "curl": fakeCurl, driverPlaywright: fakeDriver, "cuttle": "#!/bin/sh\n[ \"$2\" = --help ] && { echo --stdin-stream; exit 0; }\nshift 5\nexec \"$@\"\n"} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -472,6 +472,12 @@ func TestLeaseGatedArgv(t *testing.T) {
 	if !leaseUnsettled(err, "", errOut.String()) {
 		t.Fatalf("unreachable daemon: err=%v stderr=%q, want the unsettled marker", err, errOut.String())
 	}
+	// kubectl exec reports the remote exit status after the script's marker.
+	var kubeErr bytes.Buffer
+	err = execIn(context.Background(), nil, hostCurl{base: "http://127.0.0.1:1"}, "/", leaseGatedArgv([]string{"echo", "ran"}), io.Discard, &kubeErr)
+	if !leaseUnsettled(err, "", kubeErr.String()+"command terminated with exit code 75\n") {
+		t.Fatalf("k8s backend: err=%v stderr=%q, want the unsettled marker", err, kubeErr.String())
+	}
 	// A verb that ran and happened to exit the same way is not the gate: reading
 	// it as one would run it a second time.
 	script := `echo "$1"; echo "` + leaseUnsettledMarker + `" >&2; exit ` + strconv.Itoa(leaseUnsettledExit)
@@ -568,5 +574,43 @@ func TestLeaseCallWaitsForABootingDaemon(t *testing.T) {
 	}
 	if _, _, err := leaseCall(context.Background(), exitOnceExecer{dir: t.TempDir(), code: 6}, http.MethodGet, nil); err == nil {
 		t.Fatal("a failure other than a refused connection must not be retried")
+	}
+}
+
+func TestSeedLeaseLifecycle(t *testing.T) {
+	withInstance(t, instanceFlags{seed: "alpha"})
+	stub := &leaseStub{reply: func(r *http.Request) (int, string) {
+		if r.URL.Query().Get("fingerprint") != "alpha" {
+			t.Errorf("wrong seed: %s", r.URL)
+		}
+		return http.StatusOK, `{"held":false,"token":"abc","ttl_seconds":120}`
+	}}
+	ex := stub.start(t)
+	l, err := acquireLease(t.Context(), ex, "test", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance.seed = "beta"
+	if err := l.renew(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	l.release()
+	if len(stub.requests()) != 4 {
+		t.Fatal(stub.requests())
+	}
+}
+
+func TestSeedInlineGateRefusesOldDaemon(t *testing.T) {
+	withInstance(t, instanceFlags{seed: "alpha"})
+	stub := &leaseStub{reply: func(r *http.Request) (int, string) {
+		if r.URL.Query().Get("fingerprint") != "alpha" {
+			t.Errorf("wrong seed: %s", r.URL)
+		}
+		return http.StatusNotFound, ""
+	}}
+	var out, errOut bytes.Buffer
+	err := execIn(t.Context(), nil, stub.start(t), "/", leaseGatedArgv([]string{"echo", "ran"}), &out, &errOut)
+	if err == nil || out.Len() != 0 {
+		t.Fatalf("err=%v output=%q", err, out.String())
 	}
 }

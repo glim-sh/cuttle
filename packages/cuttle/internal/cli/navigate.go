@@ -59,7 +59,7 @@ func listTargets(ctx context.Context, host string, port int) ([]map[string]any, 
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	var targets []map[string]any
-	endpoint := "http://" + net.JoinHostPort(host, strconv.Itoa(port)) + "/json"
+	endpoint := "http://" + net.JoinHostPort(host, strconv.Itoa(port)) + seedCDPPrefix() + "/json"
 	if err := getJSON(ctx, endpoint, &targets); err != nil {
 		return nil, fmt.Errorf("listing CDP targets: %w", err)
 	}
@@ -108,8 +108,8 @@ func dialActivePage(ctx context.Context, host string, port, vncPort int) (*cdpSe
 	if ws == "" {
 		return nil, nil, errNoPageTarget
 	}
-	// The daemon builds the URL from the request's Host, which daemonRequest pins
-	// to loopback for a bridge-published daemon, so dial where /json answered.
+	// The daemon builds the URL from the request's Host (or X-Forwarded-Host),
+	// which a proxy in front of it can rewrite, so dial where /json answered.
 	u, err := url.Parse(ws)
 	if err != nil {
 		return nil, nil, fmt.Errorf("parsing CDP page URL: %w", err)

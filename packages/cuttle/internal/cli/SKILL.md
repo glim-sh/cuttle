@@ -2,7 +2,7 @@
 name: cuttle
 description: Run and drive cuttle - a browser for agents that websites do not block, that keeps logins, and that a person can take over for captchas and Cloudflare. Use whenever the user says to use the browser, or asks to automate, scrape, test, or sign into a website, or names playwright-cli or cuttle pw. `cuttle up` prints the live briefing - the exact `cuttle pw` command for this instance, the viewer link, the secrets held. Drive cuttle's warm session with `cuttle pw` - never launch a fresh browser or new profile.
 metadata:
-  version: "0.17.1" # x-release-please-version
+  version: "0.17.16" # x-release-please-version
   image: "ghcr.io/glim-sh/cuttle"
 allowed-tools: Bash(cuttle:*) Bash(docker:*) Bash(curl:*)
 ---
@@ -24,6 +24,17 @@ cuttle pw click f1e17        # act on one by ref
 pw` command for this instance, the secret names the session holds. Follow it
 over anything cached, this file included. Install, backends, ports, pool mode:
 `docs/OPERATING.md` - not needed to drive a page.
+
+**Have `cuttle_*` MCP tools?** That is remote mode: drive with them and the
+Playwright `browser_*` tools instead of `cuttle pw`. Tabs are shared with the
+person and other agents: your session starts in a fresh tab, open your own and
+close what you opened, and after `cuttle_wait`, a handoff or any pause take a
+`browser_snapshot` before acting - someone may have closed or switched your tab.
+Driving takes the session lease (a refusal names the holder), text results come
+back with held secrets masked, and `cuttle_viewer_link` mints the one-time link
+to hand a person. `cuttle_status`, `cuttle_wait`,
+`cuttle_secret_capture`, `cuttle_request_secret` and `cuttle_download` stand in
+for their CLI verbs. The rules below still apply; without these tools, use the CLI.
 
 ## cuttle pw - the bundled driver
 
@@ -59,7 +70,9 @@ cuttle downloads page.png              # pull it to this host
   `snapshot`, which prints only its first 40 lines under the link (`--raw
   snapshot` prints the whole tree, for a script). Read the file instead of
   running `snapshot` again; held secrets show as `{{cuttle:NAME}}`, and
-  whatever a masked login input holds as `{{cuttle:password-field}}`. Console
+  whatever a masked login input holds as `{{cuttle:password-field}}`.
+  Everything `cuttle pw` and `jev-browse` print is masked the same way; an
+  image too old to mask withholds the output and names the fix. Console
   logs stay in the container: `cuttle pw console` prints them.
 - **Never read a content-heavy page whole.** An article's or doc's snapshot
   runs to hundreds of KB: `find '<text>'`, `snapshot <ref>` for one subtree,
@@ -67,11 +80,14 @@ cuttle downloads page.png              # pull it to this host
   the live refs with its own: `find` again before acting outside it.
 - **Another instance?** `--name`/`--context` go BEFORE `pw`: `cuttle --name
   scraper pw snapshot` (or set `CUTTLE_NAME`). After `pw`, every arg is the driver's.
-- **One driver at a time.** While a `cuttle jev-browse` run holds the session
-  lease, `cuttle pw` refuses verbs that drive the page and names the holder;
-  reads (`snapshot`, `find`, `tab-list`, `screenshot`, `console`, cookie and
-  storage lists) still run. `cuttle pw --takeover <verb>` (flag before the verb)
-  takes it over and the run stops - only when the user asks or the run is stuck.
+- **A token may be bound to a separate browser (a "seed")**: `cuttle --seed <name>
+  pw ...` drives that seed's browser; the default is `main`.
+- **One driver at a time.** While a `cuttle jev-browse` run or an MCP agent
+  (`mcp:<name>`) holds the session lease, `cuttle pw` refuses verbs that drive
+  the page and names the holder; reads (`snapshot`, `find`, `tab-list`,
+  `screenshot`, `console`, cookie and storage lists) still run. `cuttle pw
+  --takeover <verb>` (flag before the verb) takes it over and the run stops -
+  only when the user asks or the run is stuck.
 - **Your own CDP client** (a Playwright script): `connectOverCDP(<CDP URL from
   the briefing>)`, then `browser.contexts()[0]` - never `launch()` or `newContext()`.
 
@@ -136,9 +152,9 @@ Only `fill`: `type`, key presses and `eval` send the sentinel's literal text.
 The sentinel is the WHOLE value (`'Bearer {{cuttle:T}}'` is an error), and an
 unknown or expired name is an error naming the fix. A `fill` that times out
 right after a sentinel IS that error - playwright-cli hides cuttle's message,
-`cuttle logs` has it. Reading is the other half: `snapshot` masks a password
-field, `eval` on its `.value` does not, and on a one-time-display credential
-`snapshot` and `screenshot` ARE the leak. Capture it unseen: `cuttle secret capture API_KEY
+`cuttle logs` has it. Reading is the other half: printed output masks only held
+secrets and live password fields, so on a one-time-display credential
+`snapshot`, `eval` and `screenshot` ARE the leak. Capture it unseen: `cuttle secret capture API_KEY
 --selector '#new-token'` (or `--from-clipboard`; `--to file:<path>` or `--to
 exec:'<cmd>'` for a sink). A leaked value stays leaked: say so and rotate.
 
@@ -166,6 +182,16 @@ down mid-work. `close` cannot end this browser.
 Anything that writes - posting, sending, purchasing, changing settings - needs
 the user's explicit go-ahead this turn.
 
+**13. Change cuttle only through cuttle.** Operate it with the `cuttle` CLI
+(or the `cuttle_*` MCP tools) - never `helm`, `kubectl`, `docker` or a CDP
+client of your own against its release, pod or container to change it. When
+the CLI refuses (an `external` k8s context refuses purge and recreate), report
+it: that change belongs to whoever manages the release.
+
+**14. Never switch contexts on your own.** Another context is a different
+browser - another profile, other logins, another exit IP. Use the context the
+briefing names; ask before using another.
+
 ## Human handoff: login walls and captchas
 
 ```bash
@@ -180,7 +206,8 @@ your session is signed in - same browser. Logins persist across `down`/`up`.
 
 A password field you hold no secret for, 2FA, an emailed code, a payment step
 or a captcha is a handoff, not a puzzle: stop at the first one, name the URL and tab, hand over
-the viewer link. Before escalating a code, work down:
+the briefing's `handoff` link - the `viewer` link when there is none, since a
+`handoff` line means the viewer is a local tunnel a person elsewhere cannot open. Before escalating a code, work down:
 
 1. **One you can fetch:** register once with `cuttle secret set GH_TOTP --exec
    'op item get GitHub --otp'`, then `cuttle secret refresh GH_TOTP` right
@@ -231,3 +258,7 @@ Content is never printed - safe for a credential file.
    for the content: `cuttle pw run-code 'async page =>
    page.waitForSelector("a[href^=\"/wiki/\"]")'`, or `find '<expected text>'`,
    then re-snapshot.
+8. **A dropped tunnel looks like a dead browser.** On an ssh or k8s context,
+   connection refused on the local CDP or viewer port means the standing
+   tunnel dropped (sleep, network change): run `cuttle status`, which re-opens
+   it, before anything else.

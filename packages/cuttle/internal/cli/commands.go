@@ -103,10 +103,10 @@ func newSuperviseTunnelCmd() *cobra.Command {
 // which decouples the CLI from its daemon and once silently resolved to an
 // unrelated image. --image overrides both.
 func defaultImage() string {
-	if cliVersion() == devVersion {
+	if Version() == devVersion {
 		return localImageTag
 	}
-	return imageRepo + ":" + cliVersion()
+	return imageRepo + ":" + Version()
 }
 
 type commonFlags struct {
@@ -125,6 +125,8 @@ func addCommonFlags(cmd *cobra.Command, cf *commonFlags) {
 // flags, so every verb that reaches an instance honors it - `cuttle pw` and
 // `cuttle jev-browse` included, which register no flags of their own.
 type instanceFlags struct {
+	seed        string
+	contextSeed string
 	contextName string
 	name        string // docker container name override (--name); "" = default "cuttle"
 }
@@ -153,6 +155,7 @@ func (selectorFlag) Type() string { return "string" }
 
 func addInstanceFlags(cmd *cobra.Command) {
 	f := cmd.PersistentFlags()
+	f.Var(selectorFlag{&instance.seed}, "seed", "browser seed (default: context seed, else main)")
 	f.Var(selectorFlag{&instance.contextName}, "context", "context to use (default: "+config.EnvContext+", else config default_context, else local)")
 	f.Var(selectorFlag{&instance.name}, "name", "container name for the docker (local/ssh) backends; run multiple isolated instances on one host by giving each its own --name and ports (default: "+config.EnvName+", else the context's name, else "+defaultName+")")
 }
@@ -210,6 +213,9 @@ func resolve(cf commonFlags, image string) (string, string, config.Context, back
 	if err != nil {
 		return "", "", config.Context{}, nil, err
 	}
+	if seed := cmp.Or(instance.seed, ctx.Seed); seed != "" && (!validCLISeed.MatchString(seed) || seed == "state" || seed == "logs") {
+		return "", "", config.Context{}, nil, fmt.Errorf("%w: %q", errInvalidSeed, seed)
+	}
 	if instance.name != "" && !localBackend(ctx) && ctx.Backend != config.BackendSSH {
 		return "", "", config.Context{}, nil, fmt.Errorf("%w: context '%s' is a %s backend, identified by the context alone", errNameUnused, ctxName, ctx.Backend)
 	}
@@ -236,6 +242,7 @@ func resolveInstance(cmd *cobra.Command, cf *commonFlags, honorPins bool) (strin
 	if err != nil {
 		return name, ctxName, ctx, b, "", err
 	}
+	instance.contextSeed = ctx.Seed
 	state, err := b.State(cmd.Context())
 	if err != nil {
 		return name, ctxName, ctx, b, "", err
@@ -320,11 +327,12 @@ func locationLabel(ctxName string, ctx config.Context, name string) string {
 	if localBackend(ctx) {
 		return "container '" + name + "'"
 	}
-	// Remote (ssh/k8s): the context names where it runs. A non-default --name is a
-	// separate instance on that context, so name it explicitly - otherwise two
-	// instances print the same label and a message about one instance reads as if
-	// it were about the whole context.
-	if name != defaultName {
+	// Remote (ssh/k8s): the context names where it runs. On ssh a non-default
+	// --name is a separate instance on that context, so name it explicitly -
+	// otherwise two instances print the same label and a message about one
+	// instance reads as if it were about the whole context. A k8s instance is
+	// named by its context, so the label is the context alone.
+	if name != defaultName && ctx.Backend == config.BackendSSH {
 		return "container '" + name + "' on context '" + ctxName + "'"
 	}
 	return "context '" + ctxName + "'"
@@ -333,7 +341,8 @@ func locationLabel(ctxName string, ctx config.Context, name string) string {
 // cuttleCmd is the `cuttle` invocation that reaches this same instance again, for
 // the next-step commands cuttle prints: a bare `cuttle pw` in a non-default
 // instance's briefing drives the default container instead. Each flag rides along
-// only when a bare invocation would not already land on that value.
+// only when a bare invocation would not already land on that value. It never
+// carries --seed, which instance-wide verbs (up, status, down) refuse.
 func cuttleCmd(ctxName string, ctx config.Context, name string) string {
 	cmd := "cuttle"
 	if instance.contextName != "" || os.Getenv(config.EnvContext) != "" {
@@ -347,17 +356,29 @@ func cuttleCmd(ctxName string, ctx config.Context, name string) string {
 
 func endpointURLs(ep backend.Endpoint) (string, string) {
 	cdpURL := "http://" + net.JoinHostPort(ep.CDPHost, strconv.Itoa(ep.CDPPort))
-	viewer := ""
-	if ep.VNCPort != 0 {
+	viewer := ep.ViewerURL
+	if viewer == "" && ep.VNCPort != 0 {
 		viewer = "http://" + net.JoinHostPort(ep.VNCHost, strconv.Itoa(ep.VNCPort)) + "/"
 	}
 	return cdpURL, viewer
 }
 
+// handoffOf is the viewer link to give a person: the published one a
+// k8s/ssh context configures, else the viewer itself ("" = no viewer).
+func handoffOf(ep backend.Endpoint) string {
+	if ep.HandoffURL != "" {
+		return ep.HandoffURL
+	}
+	_, viewer := endpointURLs(ep)
+	return viewer
+}
+
 // daemonState is the multiplexer's health root: it reports the live browser
 // count without launching one, which /json/version cannot do.
 type daemonState struct {
-	Active int `json:"active"`
+	Version string `json:"version"`
+	DataDir string `json:"data_dir"`
+	Active  int    `json:"active"`
 }
 
 // daemonHealth polls the daemon's root until it answers, or the timeout expires.
@@ -383,14 +404,15 @@ func daemonHealth(ctx context.Context, host string, port int, timeout time.Durat
 }
 
 func cdpReady(ctx context.Context, host string, port int, timeout time.Duration) map[string]any {
-	// Only a live browser answers 200 here, and daemonRequest turns anything else
-	// into an error - a launch error (e.g. serve's backoff 503) returns a JSON
+	// Only a live browser answers 200 here, and request turns anything else into
+	// an error - a launch error (e.g. serve's backoff 503) returns a JSON
 	// {"error":...} body that would otherwise unmarshal fine and read as readiness.
-	// daemonRequest rather than requestJSON: the timeout is the CALLER's here
-	// (waitCDP hands over its whole remaining budget on purpose), and requestJSON
-	// would cap it at daemonTimeout and cancel a cold launch mid-flight.
-	endpoint := "http://" + net.JoinHostPort(host, strconv.Itoa(port)) + "/json/version"
-	data, err := daemonRequest(ctx, http.MethodGet, endpoint, nil, 1<<20, timeout)
+	// request rather than json: the timeout is the CALLER's here (waitCDP hands
+	// over its whole remaining budget on purpose), and json would cap it at
+	// daemonTimeout and cancel a cold launch mid-flight. /json/version is not a
+	// loopback-only route, so it goes straight to the endpoint.
+	endpoint := "http://" + net.JoinHostPort(host, strconv.Itoa(port)) + seedCDPPrefix() + "/json/version"
+	data, err := daemonAPI{}.request(ctx, http.MethodGet, endpoint, nil, 1<<20, timeout)
 	if err != nil {
 		return nil
 	}
@@ -434,10 +456,10 @@ func browserOf(v map[string]any) string {
 	return b
 }
 
-// getJSON does a context-bound GET and decodes a JSON body. It is the CLI's
-// read side of the daemon's state API.
+// getJSON does a context-bound GET of a route that is not loopback-only - the
+// daemon's root, /json/list - straight to the endpoint, and decodes its JSON.
 func getJSON(ctx context.Context, endpoint string, out any) error {
-	return requestJSON(ctx, http.MethodGet, endpoint, nil, out)
+	return daemonAPI{}.json(ctx, http.MethodGet, endpoint, nil, out)
 }
 
 // ---------------------------------------------------------------------------
@@ -476,7 +498,7 @@ func newUpCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&uf.ephemeral, "ephemeral", false, "use a disposable profile: no persistent volume, discarded on recreate/down --purge (opt out of the default persistent profile)")
 	cmd.Flags().BoolVar(&uf.purgeProfile, "purge-profile", false, "remove the persistent profile (volume on local/ssh, PVC on k8s) and this host's copies of its snapshots before starting, so it comes up with a fresh profile (implies --recreate)")
 	cmd.Flags().BoolVar(&uf.recreate, "recreate", false, "destroy any existing container and start fresh (the persistent profile survives; add --purge-profile to also reset it)")
-	cmd.Flags().StringVar(&uf.idleTimeout, "idle-timeout", "", `seconds of no CDP client activity after which an idle per-seed browser is closed; "0" = off (default off)`)
+	cmd.Flags().StringVar(&uf.idleTimeout, "idle-timeout", "", `seconds of no CDP client activity after which an idle per-seed browser is closed; "0" = off (default: non-main seeds after 900, main never)`)
 	cmd.Flags().StringVar(&uf.screen, "screen", "", `screen size the browser claims and is sized to, "WxH" from the image persona's table (default: the context's "screen", else the persona's largest; cuttle serve --help in the image lists the choices)`)
 	cmd.Flags().Var(&uf.humanize, "humanize", "rewrite CDP Input into human-like mouse/keyboard/scroll so interactions defeat behavioral detection (on by default; --humanize=false to disable)")
 	cmd.Flags().Lookup("humanize").NoOptDefVal = noOptDefTrue
@@ -522,6 +544,9 @@ func runUp(cmd *cobra.Command, uf *upFlags) error {
 	rebuild := uf.recreate || uf.purgeProfile
 	name, ctxName, ctx, b, before, err := resolveInstance(cmd, &uf.common, rebuild)
 	if err != nil {
+		return err
+	}
+	if err = refuseReleaseFlags(cmd, ctx); err != nil {
 		return err
 	}
 	// After discovery, which can pair a pinned port with a discovered one, and
@@ -594,7 +619,7 @@ func runUp(cmd *cobra.Command, uf *upFlags) error {
 	}
 	defer release()
 
-	// 60s: a fresh container must boot the X server + KasmVNC and cold-start Chrome.
+	// 60s: a fresh container must boot the X server + the viewer and cold-start Chrome.
 	v := waitCDP(cmd.Context(), ep.CDPHost, ep.CDPPort, 60*time.Second)
 	if v == nil {
 		c := cuttleCmd(ctxName, ctx, name)
@@ -604,12 +629,18 @@ func runUp(cmd *cobra.Command, uf *upFlags) error {
 		return fmt.Errorf("started but CDP never came up - run `%s status` to triage (it tails the Chrome launch failure reason)", c) //nolint:err113
 	}
 
+	if daemon := daemonHealth(cmd.Context(), ep.CDPHost, ep.CDPPort, time.Second); daemon != nil && olderDaemon(daemon.Version, Version()) {
+		fmt.Fprintf(cmd.ErrOrStderr(), "cuttle: daemon %s is older than CLI %s; %s\n", daemon.Version, Version(), maskUpgradeHint(cuttleCmd(ctxName, ctx, name), ctx.External))
+	}
+
 	recreated := rebuild
 	// The profile is fresh only when it was disposable (--ephemeral) or explicitly
 	// reset (--purge-profile). A plain --recreate re-attaches the persistent volume.
 	freshProfile := uf.purgeProfile || !persistent
 	verb, showImage := "ready", true
 	switch {
+	case ctx.External:
+		verb, showImage = "attached", false
 	case recreated && before != backend.StateAbsent:
 		verb, showImage = "recreated", false
 	case before == backend.StateRunning:
@@ -618,7 +649,7 @@ func runUp(cmd *cobra.Command, uf *upFlags) error {
 		verb, showImage = "restarted", false
 	}
 	printBriefingFor(cmd.OutOrStdout(), verb, name, ctxName, ctx, ep, browserOf(v), image, showImage,
-		secretNames(cmd.Context(), ep), noDriverNote(cmd.Context(), b, cuttleCmd(ctxName, ctx, name)))
+		secretNames(cmd.Context(), daemonFor(ctx, b, ep)), noDriverNote(cmd.Context(), b, cuttleCmd(ctxName, ctx, name)))
 	switch {
 	case recreated && before != backend.StateAbsent && freshProfile:
 		fmt.Fprintln(cmd.OutOrStdout(), "  note: the profile (cookies/logins) was reset - fresh identity")
@@ -627,6 +658,25 @@ func runUp(cmd *cobra.Command, uf *upFlags) error {
 	}
 	if oldImage != "" && oldImage != image {
 		fmt.Fprintf(cmd.OutOrStdout(), "  note: image changed %s -> %s\n", oldImage, image)
+	}
+	return nil
+}
+
+// releaseFlags are the up flags that change the browser's release or container;
+// an external k8s context, whose release someone else manages, refuses them.
+var releaseFlags = []string{
+	"image", "recreate", "purge-profile", "ephemeral", "keep-profile", "idle-timeout",
+	"screen", "humanize", "allow-context-creation", "block-third-party-cookies",
+}
+
+func refuseReleaseFlags(cmd *cobra.Command, ctx config.Context) error {
+	if !ctx.External {
+		return nil
+	}
+	for _, f := range releaseFlags {
+		if cmd.Flags().Changed(f) {
+			return backend.RefuseExternal(ctx, "--"+f)
+		}
 	}
 	return nil
 }
@@ -651,16 +701,17 @@ func printBriefingFor(w io.Writer, verb, name, ctxName string, ctx config.Contex
 		imageTail = ", image " + image
 	}
 	renderBriefing(w, briefing{
-		verb:      verb,
-		location:  locationLabel(ctxName, ctx, name),
-		imageTail: imageTail,
-		cuttle:    cuttleCmd(ctxName, ctx, name),
-		version:   cliVersion(),
-		cdpURL:    cdpURL,
-		viewerURL: viewer,
-		engine:    engine,
-		secrets:   secrets,
-		noDriver:  noDriver,
+		verb:       verb,
+		location:   locationLabel(ctxName, ctx, name),
+		imageTail:  imageTail,
+		cuttle:     cuttleCmd(ctxName, ctx, name),
+		version:    Version(),
+		cdpURL:     cdpURL,
+		viewerURL:  viewer,
+		handoffURL: ep.HandoffURL,
+		engine:     engine,
+		secrets:    secrets,
+		noDriver:   noDriver,
 	})
 }
 
@@ -693,6 +744,9 @@ func newDownCmd() *cobra.Command {
 			name, ctxName, ctx, b, err := resolve(cf, defaultImage())
 			if err != nil {
 				return err
+			}
+			if ctx.External {
+				return downExternal(cmd, b, ctx, purge, locationLabel(ctxName, ctx, name))
 			}
 			state, err := b.State(cmd.Context())
 			if err != nil {
@@ -743,6 +797,21 @@ func newDownCmd() *cobra.Command {
 	return cmd
 }
 
+// downExternal is down on an external k8s context: it closes the standing
+// tunnel and leaves the release, which someone else manages, running.
+func downExternal(cmd *cobra.Command, b backend.Backend, ctx config.Context, purge bool, location string) error {
+	if purge {
+		return backend.RefuseExternal(ctx, "--purge")
+	}
+	if t, ok := b.(backend.Tunneler); ok {
+		if err := t.StopTunnel(); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "cuttle: closed the tunnel to %s (its release is managed outside cuttle and keeps running)\n", location)
+	return nil
+}
+
 // ---------------------------------------------------------------------------
 // purge-profile
 // ---------------------------------------------------------------------------
@@ -770,6 +839,9 @@ func runPurgeProfile(cmd *cobra.Command, cf commonFlags) error {
 	name, ctxName, ctx, b, err := resolve(cf, defaultImage())
 	if err != nil {
 		return err
+	}
+	if ctx.External {
+		return backend.RefuseExternal(ctx, "purge-profile")
 	}
 	purger, ok := b.(backend.ProfilePurger)
 	if !ok {
@@ -858,6 +930,10 @@ func runStatus(cmd *cobra.Command, cf commonFlags) error {
 	if state != backend.StateRunning {
 		return errNotRunning(ctxName, ctx, name, state)
 	}
+	if ctx.External {
+		fmt.Fprintf(out, "  fix: `%s down && %s up` reopens the tunnel; the release is managed outside cuttle, so restart it there.\n", c, c)
+		return errUnhealthy
+	}
 	fmt.Fprintf(out, "  fix: `%s down && %s up` (keeps the profile), or\n", c, c)
 	fmt.Fprintf(out, "    `%s up --recreate` to rebuild the container (also keeps the profile).\n", c)
 	return errUnhealthy
@@ -886,6 +962,9 @@ func probeStatus(cmd *cobra.Command, b backend.Backend, cf commonFlags, name, ct
 		if viewer != "" {
 			lines = append(lines, "viewer  "+viewer)
 		}
+		if ep.HandoffURL != "" {
+			lines = append(lines, "handoff "+ep.HandoffURL)
+		}
 		return false, lines, nil
 	}
 	out := cmd.OutOrStdout()
@@ -894,7 +973,7 @@ func probeStatus(cmd *cobra.Command, b backend.Backend, cf commonFlags, name, ct
 		// A browser is already up, so asking its version cannot start one.
 		engine = browserOf(waitCDP(cmd.Context(), ep.CDPHost, ep.CDPPort, 5*time.Second))
 	}
-	printBriefingFor(out, "running", name, ctxName, ctx, ep, engine, "", false, secretNames(cmd.Context(), ep),
+	printBriefingFor(out, "running", name, ctxName, ctx, ep, engine, "", false, secretNames(cmd.Context(), daemonFor(ctx, b, ep)),
 		noDriverNote(cmd.Context(), b, cuttleCmd(ctxName, ctx, name)))
 	if img := containerImage(cmd.Context(), b); img != "" {
 		fmt.Fprintf(out, "  image   %s\n", img)
@@ -936,9 +1015,9 @@ times. It only ever LOOKS at the page: waiting never clicks anything.
   cuttle open --until 'title:Dashboard'
   cuttle open --until 'url:https://app.example.com/home*'
   cuttle open --until 'js:!!document.querySelector("[data-signed-in]")'`,
-		// login/connect are the pre-overhaul verbs; kept as aliases for one
-		// release. They do not show in help, which is the intended "hidden".
-		Aliases: []string{"login", "connect"},
+		// login/connect are the pre-overhaul verbs, kept as aliases for one
+		// release; viewer names what the verb opens. None show in help.
+		Aliases: []string{"login", "connect", "viewer"},
 		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			target := ""
@@ -1008,25 +1087,30 @@ func runOpen(cmd *cobra.Command, cf commonFlags, target string, o openFlags) err
 		fmt.Fprintln(out, line)
 	}
 
-	printBriefingFor(out, "open", name, ctxName, ctx, ep, browserOf(v), "", false, secretNames(cmd.Context(), ep),
+	d := daemonFor(ctx, b, ep)
+	printBriefingFor(out, "open", name, ctxName, ctx, ep, browserOf(v), "", false, secretNames(cmd.Context(), d),
 		noDriverNote(cmd.Context(), b, cuttleCmd(ctxName, ctx, name)))
 
-	base, viewer := endpointURLs(ep)
-	if viewer != "" {
+	link := handoffOf(ep)
+	if link != "" {
 		// Raise the session's window before handing over the link: with more than
 		// one browser on the shared display the viewer shows whichever window the
 		// window manager had on top, which is not necessarily the one just
 		// navigated. Best effort - a headless daemon has no window and the link
 		// still works.
-		_ = requestJSON(cmd.Context(), http.MethodPost, base+"/window/raise", nil, nil)
+		_ = d.json(cmd.Context(), http.MethodPost, "/window/raise", nil, nil)
 		if !o.noOpen {
-			openBrowser(viewer)
+			openBrowser(link)
 		}
 	}
 	if wait == nil {
 		return nil
 	}
-	fmt.Fprintf(out, "waiting for %s (up to %s) - hand the viewer link to the user\n", wait, o.timeout)
+	handTo := "the viewer link"
+	if ep.HandoffURL != "" {
+		handTo = ep.HandoffURL
+	}
+	fmt.Fprintf(out, "waiting for %s (up to %s) - hand %s to the user\n", wait, o.timeout, handTo)
 	return waitUntil(cmd.Context(), out, ep.CDPHost, ep.CDPPort, ep.VNCPort, *wait, o.timeout)
 }
 
@@ -1048,8 +1132,8 @@ func newDownloadsCmd() *cobra.Command {
 		Use:   "downloads [name [dest]]",
 		Short: "list the session's downloaded files, or pull one to a local path",
 		Long: `Files downloaded in the browser land inside the container; this verb lists
-them and pulls one out over the CDP endpoint (so it works on every backend).
-With no arguments it lists the session's completed downloads; with a name it
+them and pulls one out through the daemon - an exec into the container on
+local and ssh, the port-forward on k8s. With no arguments it lists the session's completed downloads; with a name it
 saves that file locally (default: ./<name>; a dest that is a directory, or
 ends with /, keeps the name inside it) and prints only the local path - the
 content is never written to stdout, so pulled secrets stay out of terminal
@@ -1073,19 +1157,19 @@ the pull or not:
 }
 
 func runDownloads(cmd *cobra.Command, cf commonFlags, args []string, o downloadFlags) error {
-	base, release, err := sessionEndpoint(cmd, &cf)
+	d, release, err := sessionEndpoint(cmd, &cf)
 	if err != nil {
 		return err
 	}
 	defer release()
 	before := map[string]bool{}
 	if o.wait > 0 {
-		if before, err = awaitDownload(cmd.Context(), base, o.wait); err != nil {
+		if before, err = awaitDownload(cmd.Context(), d, o.wait); err != nil {
 			return err
 		}
 	}
 	if len(args) == 0 && !o.latest {
-		return listDownloads(cmd.Context(), cmd.OutOrStdout(), base)
+		return listDownloads(cmd.Context(), cmd.OutOrStdout(), d)
 	}
 
 	name, dest := "", ""
@@ -1096,7 +1180,7 @@ func runDownloads(cmd *cobra.Command, cf commonFlags, args []string, o downloadF
 		dest = args[1]
 	}
 	if o.latest {
-		newest, err := newestDownload(cmd.Context(), base, before)
+		newest, err := newestDownload(cmd.Context(), d, before)
 		if err != nil {
 			return err
 		}
@@ -1105,7 +1189,7 @@ func runDownloads(cmd *cobra.Command, cf commonFlags, args []string, o downloadF
 		}
 		name = newest
 	}
-	return pullDownload(cmd.Context(), cmd.OutOrStdout(), base, name, dest, o.force)
+	return pullDownload(cmd.Context(), cmd.OutOrStdout(), d, name, dest, o.force)
 }
 
 // downloadPollGap is how often --wait re-lists. Downloads are a human-scale
@@ -1125,11 +1209,11 @@ type downloadEntry struct {
 }
 
 // listing returns the session's completed downloads, newest first.
-func listing(ctx context.Context, base string) ([]downloadEntry, error) {
+func listing(ctx context.Context, d daemonAPI) ([]downloadEntry, error) {
 	var payload struct {
 		Downloads []downloadEntry `json:"downloads"`
 	}
-	if err := getJSON(ctx, base+"/downloads", &payload); err != nil {
+	if err := d.json(ctx, http.MethodGet, "/downloads", nil, &payload); err != nil {
 		return nil, fmt.Errorf("listing downloads: %w", err)
 	}
 	return payload.Downloads, nil
@@ -1147,8 +1231,8 @@ func listing(ctx context.Context, base string) ([]downloadEntry, error) {
 // a download older than that - a previous cycle's - is waited past. The
 // lookback compares the daemon's mtimes with this host's clock, so the
 // new-name path stays as the clock-proof fallback.
-func awaitDownload(ctx context.Context, base string, wait time.Duration) (map[string]bool, error) {
-	known, err := listing(ctx, base)
+func awaitDownload(ctx context.Context, d daemonAPI, wait time.Duration) (map[string]bool, error) {
+	known, err := listing(ctx, d)
 	if err != nil {
 		return nil, err
 	}
@@ -1167,7 +1251,7 @@ func awaitDownload(ctx context.Context, base string, wait time.Duration) (map[st
 			return nil, fmt.Errorf("%w (none within %s before or after the call) - check the browser: a download can be waiting on a save dialog", errDownloadWait, wait)
 		case <-time.After(downloadPollGap):
 		}
-		files, err := listing(ctx, base)
+		files, err := listing(ctx, d)
 		if err != nil {
 			continue
 		}
@@ -1191,8 +1275,8 @@ func finishedWithin(files []downloadEntry, window time.Duration) bool {
 
 // newestDownload names the most recent completed download, preferring one that
 // appeared during this command's own --wait window.
-func newestDownload(ctx context.Context, base string, before map[string]bool) (string, error) {
-	files, err := listing(ctx, base)
+func newestDownload(ctx context.Context, d daemonAPI, before map[string]bool) (string, error) {
+	files, err := listing(ctx, d)
 	if err != nil {
 		return "", err
 	}
@@ -1207,8 +1291,8 @@ func newestDownload(ctx context.Context, base string, before map[string]bool) (s
 	return files[0].Name, nil
 }
 
-func listDownloads(ctx context.Context, out io.Writer, base string) error {
-	files, err := listing(ctx, base)
+func listDownloads(ctx context.Context, out io.Writer, d daemonAPI) error {
+	files, err := listing(ctx, d)
 	if err != nil {
 		return err
 	}
@@ -1225,7 +1309,7 @@ func listDownloads(ctx context.Context, out io.Writer, base string) error {
 // pullDownload streams one downloaded file from the daemon to dest (0600) and
 // prints only the local path: the file's content - possibly a credential the
 // user just exported in the browser - must never reach stdout.
-func pullDownload(ctx context.Context, out io.Writer, base, name, dest string, force bool) error {
+func pullDownload(ctx context.Context, out io.Writer, d daemonAPI, name, dest string, force bool) error {
 	if name == "" || dest == "" {
 		return errDownloadsEmpty
 	}
@@ -1235,15 +1319,13 @@ func pullDownload(ctx context.Context, out io.Writer, base, name, dest string, f
 	if err := checkDest(dest, force); err != nil {
 		return err
 	}
-	endpoint := base + "/downloads/" + url.PathEscape(name)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.base+"/downloads/"+url.PathEscape(name), nil)
 	if err != nil {
 		return err //nolint:wrapcheck
 	}
-	loopbackHostHeader(req)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := d.do(req)
 	if err != nil {
-		return err //nolint:wrapcheck
+		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
@@ -1406,8 +1488,17 @@ make it the default:
   # k8s: a Deployment reached via kubectl port-forward. Inherits your kube config.
   cuttle context add cluster --backend k8s --namespace browser --release cuttle
 
+  # k8s, attach only: a release you manage elsewhere (helmfile, Argo). cuttle
+  # never runs helm against it; flags that would change it are refused.
+  cuttle context add shared --backend k8s --namespace browser --release cuttle --external
+
   # direct: an already-running CDP endpoint, used as-is.
   cuttle context add tailnet --backend direct --cdp-url http://cuttle.example:9222
+
+  # --vnc-url (any backend): the viewer as a person reaches it, over HTTPS. On
+  # ssh/k8s the briefing hands it out instead of the local tunnel's viewer, and
+  # open opens it.
+  cuttle context add shared --backend k8s --release cuttle --external --vnc-url https://cuttle.example/
 
 Advanced k8s knobs (node_selector, tolerations, resources) have no flags; add
 them by hand-editing the written stanza, e.g.:
@@ -1459,6 +1550,8 @@ var (
 	errSSHOnlyFlags    = errors.New("--namespace/--release/--kube-context/--cdp-url are not valid for the ssh backend")
 	errK8sOnlyFlags    = errors.New("--host/--cdp-url are not valid for the k8s backend")
 	errDirectOnlyFlags = errors.New("--host/--namespace/--release/--kube-context are not valid for the direct backend")
+	errExternalNotK8s  = errors.New("--external is only valid for the k8s backend")
+	errExternalProxy   = errors.New("--proxy is not valid with --external: the release sets its own proxy where it is managed")
 	errAddWithName     = errors.New(`--name selects an instance, it is not saved - pin the context's container with name = "..." in its stanza`)
 )
 
@@ -1471,6 +1564,8 @@ func newContextAddCmd() *cobra.Command {
 		release     string
 		kubeContext string
 		cdpURL      string
+		vncURL      string
+		external    bool
 		makeDefault bool
 	)
 	cmd := &cobra.Command{
@@ -1488,6 +1583,21 @@ func newContextAddCmd() *cobra.Command {
 			ctx, err := buildContext(backendName, host, proxy, namespace, release, kubeContext, cdpURL)
 			if err != nil {
 				return err
+			}
+			if vncURL != "" {
+				if _, verr := backend.HandoffLink(vncURL); verr != nil {
+					return fmt.Errorf("invalid --vnc-url %q: %w", vncURL, verr)
+				}
+				ctx.VNCURL = vncURL
+			}
+			if external {
+				if ctx.Backend != config.BackendK8s {
+					return errExternalNotK8s
+				}
+				if ctx.Proxy != "" {
+					return errExternalProxy
+				}
+				ctx.External = true
 			}
 			cfg, err := config.Load()
 			if err != nil {
@@ -1525,6 +1635,8 @@ func newContextAddCmd() *cobra.Command {
 	f.StringVar(&release, "release", "", `k8s: helm release name (default "cuttle")`)
 	f.StringVar(&kubeContext, "kube-context", "", "k8s: kube context (optional; current if omitted)")
 	f.StringVar(&cdpURL, "cdp-url", "", "direct: CDP endpoint URL, e.g. http://host:9222 (required for direct)")
+	f.StringVar(&vncURL, "vnc-url", "", "the viewer link to hand a person, https unless loopback (optional): direct's viewer, or a k8s/ssh release's viewer published beyond the local tunnel")
+	f.BoolVar(&external, "external", false, "k8s: attach to a release managed outside cuttle (helmfile, Argo, your own helm): up checks it is ready and never runs helm, down only closes the tunnel")
 	f.BoolVar(&makeDefault, "default", false, "set this context as default_context")
 	_ = cmd.MarkFlagRequired("backend")
 	return cmd

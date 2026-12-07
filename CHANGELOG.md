@@ -1,5 +1,219 @@
 # Changelog
 
+## [0.17.16](https://github.com/glim-sh/cuttle/compare/v0.17.15...v0.17.16) - 2026-11-07
+
+### <!-- 1 -->🎉 New Features
+- **serve:** opt in to onion certificate exceptions ([#183](https://github.com/glim-sh/cuttle/pull/183)) ([061782f](https://github.com/glim-sh/cuttle/commit/061782f62d48e3c16bf0a20cacbd45d314ff20fb))
+  Opt in to onion TLS certificate exceptions with serve's
+  --allow-onion-self-signed flag, CUTTLE_ALLOW_ONION_SELF_SIGNED=1, or
+  Helm's allowOnionSelfSigned value. Requires trusted Tor routing;
+  clearnet certificates remain checked. Default off.
+
+**Full Changelog**: https://github.com/glim-sh/cuttle/compare/v0.17.15...v0.17.16
+
+## [0.17.15](https://github.com/glim-sh/cuttle/compare/v0.17.14...v0.17.15) - 2026-11-07
+
+### <!-- 2 -->🐛 Bug Fixes
+- **browser:** settle Playwright actions without page JavaScript ([#180](https://github.com/glim-sh/cuttle/pull/180)) ([d36053c](https://github.com/glim-sh/cuttle/commit/d36053c3f3e5f9b0c6a1b29e703c69cb707a3151))
+  Fixed browser actions hanging when page JavaScript is blocked. The
+  bundled driver now uses Playwright 1.65.0 for evaluation and clicks.
+  Recreate your container with the updated image to use the fix.
+
+### <!-- 5 -->📚 Documentation
+- **plans:** land the shared-tabs and seeds plan with its shipped status ([#179](https://github.com/glim-sh/cuttle/pull/179)) ([b605299](https://github.com/glim-sh/cuttle/commit/b6052991795a6ed673aa29a51ee1849f4ee5faa3))
+  Docs only: the shared-tabs and seeds plan is now on main with a status
+  line naming the releases that shipped it (0.17.11-0.17.14), so links to
+  it resolve. No behavior change.
+
+### <!-- 6 -->🧹 Chores
+- **serve:** drain upstream cleanup before synctest teardown ([#178](https://github.com/glim-sh/cuttle/pull/178)) ([cdba005](https://github.com/glim-sh/cuttle/commit/cdba0057fe355704264af91ba612731a26cf8480))
+  Fix intermittent viewer ticket test deadlocks by finishing asynchronous
+  session cleanup before the fake upstream shuts down. No runtime changes
+  or user action required.
+
+**Full Changelog**: https://github.com/glim-sh/cuttle/compare/v0.17.14...v0.17.15
+
+## [0.17.14](https://github.com/glim-sh/cuttle/compare/v0.17.13...v0.17.14) - 2026-11-06
+
+### <!-- 2 -->🐛 Bug Fixes
+- **mcp:** capture background tabs and restore foreground ([#176](https://github.com/glim-sh/cuttle/pull/176)) ([033cd96](https://github.com/glim-sh/cuttle/commit/033cd968005aefc6045560228a3973d05128e887))
+  Screenshots now work on background tabs by temporarily bringing your
+  current tab forward and restoring the previous front tab, even on
+  failure. Secret-capture screenshot holds still apply. No configuration
+  changes are needed.
+
+**Full Changelog**: https://github.com/glim-sh/cuttle/compare/v0.17.13...v0.17.14
+
+## [0.17.13](https://github.com/glim-sh/cuttle/compare/v0.17.12...v0.17.13) - 2026-11-05
+
+### <!-- 2 -->🐛 Bug Fixes
+- **cli:** stop remote drivers when the host disconnects ([#173](https://github.com/glim-sh/cuttle/pull/173)) ([cf45675](https://github.com/glim-sh/cuttle/commit/cf456756d123f1fff8ae1ecb95ae50f47cbeecc9))
+  Interrupting `cuttle pw` or jev-browse on the host now stops the driver
+  inside the container too, on both the Docker and Kubernetes backends.
+  The CLI and the image must be upgraded together: a new CLI refuses an
+  older image and names the fix.
+
+**Full Changelog**: https://github.com/glim-sh/cuttle/compare/v0.17.12...v0.17.13
+
+## [0.17.12](https://github.com/glim-sh/cuttle/compare/v0.17.11...v0.17.12) - 2026-11-05
+
+### <!-- 1 -->🎉 New Features
+- **serve:** bind remote tokens to their own browser (seeds) ([#172](https://github.com/glim-sh/cuttle/pull/172)) ([5f0944b](https://github.com/glim-sh/cuttle/commit/5f0944b8725f696310363fedbcb073a30bcb573d))
+  A remote MCP token can now be bound to its own browser with
+  `seed=<name>` in the principals file. Each seed gets its own Chrome,
+  profile and Playwright MCP child, started on first use and closed when
+  idle. `cuttle --seed <name>` drives one from the CLI.
+
+**Full Changelog**: https://github.com/glim-sh/cuttle/compare/v0.17.11...v0.17.12
+
+## [0.17.11](https://github.com/glim-sh/cuttle/compare/v0.17.10...v0.17.11) - 2026-11-05
+
+### <!-- 1 -->🎉 New Features
+- **mcp:** shared tabs, masked driver output ([#170](https://github.com/glim-sh/cuttle/pull/170)) ([cde2151](https://github.com/glim-sh/cuttle/commit/cde21511f14591456e63c39e7d8fdb190488a2f4))
+  Tabs are shared: every MCP session starts in a fresh tab and can see and
+  drive every tab, and the cuttle tools read the current page directly.
+  Everything `cuttle pw` and jev-browse print is masked line by line
+  through the daemon.
+
+**Full Changelog**: https://github.com/glim-sh/cuttle/compare/v0.17.10...v0.17.11
+
+## [0.17.10](https://github.com/glim-sh/cuttle/compare/v0.17.9...v0.17.10) - 2026-11-05
+
+### <!-- 2 -->🐛 Bug Fixes
+- **mcp:** masking gaps, up-front sentinel errors, tab ownership by tab id ([#168](https://github.com/glim-sh/cuttle/pull/168)) ([1b88b50](https://github.com/glim-sh/cuttle/commit/1b88b503d69a4377d2e3b36e70a30eca65cc94ba))
+  The MCP no longer leaks masked values through `browser_find` or during a
+  native dialog, refuses an unknown `{{cuttle:NAME}}` at once, lets an
+  agent close its download and same-URL tabs, and allows `browser_tabs
+  list` on its own tab during a takeover.
+
+**Full Changelog**: https://github.com/glim-sh/cuttle/compare/v0.17.9...v0.17.10
+
+## [0.17.9](https://github.com/glim-sh/cuttle/compare/v0.17.8...v0.17.9) - 2026-11-05
+
+### <!-- 1 -->🎉 New Features
+- **serve:** one URL for the viewer, CDP and MCP on the remote listener ([#166](https://github.com/glim-sh/cuttle/pull/166)) ([b6587ba](https://github.com/glim-sh/cuttle/commit/b6587ba2c3168a15fd11c25ad3cfb761df9348a9))
+  The remote listener now serves the viewer at its root (`/v/` still
+  works) and, with the new opt-in `--trust-network-peers` (chart
+  `remote.trustNetworkPeers`), the viewer and raw CDP to your own devices
+  on one URL. Enable it only when the port is reachable solely through an
+  authenticated ingress.
+
+### <!-- 5 -->📚 Documentation
+- **skill:** add operating rules for MCP mode, tunnels, contexts and release changes ([#165](https://github.com/glim-sh/cuttle/pull/165)) ([75a061c](https://github.com/glim-sh/cuttle/commit/75a061c965bcb9cce2fa9546716dcd4a4c61ca5d))
+
+**Full Changelog**: https://github.com/glim-sh/cuttle/compare/v0.17.8...v0.17.9
+
+## [0.17.8](https://github.com/glim-sh/cuttle/compare/v0.17.7...v0.17.8) - 2026-11-05
+
+### <!-- 1 -->🎉 New Features
+- **serve:** remote MCP session for agents behind an authenticated listener ([#155](https://github.com/glim-sh/cuttle/pull/155)) ([31f9675](https://github.com/glim-sh/cuttle/commit/31f967551223d540e6ab7678fb38eec6cc824fcf))
+  New opt-in remote mode: `--remote-listen` serves an authenticated MCP
+  endpoint so agents in other containers drive the session without CDP,
+  with one-time viewer and secret-request links. Off by default; see
+  "Remote agents over MCP" in OPERATING.md and the chart's `remote.*`
+  values.
+
+**Full Changelog**: https://github.com/glim-sh/cuttle/compare/v0.17.7...v0.17.8
+
+## [0.17.7](https://github.com/glim-sh/cuttle/compare/v0.17.6...v0.17.7) - 2026-11-05
+
+### <!-- 1 -->🎉 New Features
+- **context:** hand out a published viewer link on k8s and ssh contexts ([#162](https://github.com/glim-sh/cuttle/pull/162)) ([1bc8bbd](https://github.com/glim-sh/cuttle/commit/1bc8bbd93236f0d07223a55c47982d69db3b1d1a))
+  `vnc_url` now works on k8s and ssh contexts, and `cuttle context add
+  --vnc-url` sets it: when the viewer is published over HTTPS, the
+  briefing names it as the handoff link to give a person, beside the local
+  tunnel viewer, and `cuttle open` opens it.
+
+### <!-- 2 -->🐛 Bug Fixes
+- **viewer:** predict the phone keyboard while a driver is attached ([#160](https://github.com/glim-sh/cuttle/pull/160)) ([b424ff0](https://github.com/glim-sh/cuttle/commit/b424ff0a5dcf12f930ad3c8b4e770e6f07d80a48))
+  The phone viewer's keyboard now opens on a tapped field while an
+  automation client is attached; before, any attached Playwright driver
+  disabled keyboard prediction.
+
+**Full Changelog**: https://github.com/glim-sh/cuttle/compare/v0.17.6...v0.17.7
+
+## [0.17.6](https://github.com/glim-sh/cuttle/compare/v0.17.5...v0.17.6) - 2026-11-05
+
+### <!-- 1 -->🎉 New Features
+- **k8s:** attach-only contexts for externally managed releases ([#159](https://github.com/glim-sh/cuttle/pull/159)) ([0e3e56a](https://github.com/glim-sh/cuttle/commit/0e3e56af8639029eaad5df87afdfe71e26bfc80c))
+  k8s contexts can attach to a release you manage elsewhere: `cuttle
+  context add <name> --backend k8s --external` (`external = true`). cuttle
+  then never runs helm; `up` checks the Deployment is ready, `down` only
+  closes the tunnel, and flags that would change the release are refused.
+
+### <!-- 6 -->🧹 Chores
+- **skills:** bump go-dev/rust-dev ([13fe114](https://github.com/glim-sh/cuttle/commit/13fe1148b76be9da9734f7dd51eab93ae3af794e))
+
+**Full Changelog**: https://github.com/glim-sh/cuttle/compare/v0.17.5...v0.17.6
+
+## [0.17.5](https://github.com/glim-sh/cuttle/compare/v0.17.4...v0.17.5) - 2026-11-05
+
+### <!-- 1 -->🎉 New Features
+- **viewer:** Selkies as the takeover viewer ([#154](https://github.com/glim-sh/cuttle/pull/154)) ([aa0fc20](https://github.com/glim-sh/cuttle/commit/aa0fc20f420f605395e1c66e79512ee64f800146))
+  The takeover viewer is now Selkies, with focus-aware phone typing, OTP
+  keyboard hints and reliable non-Latin input. Passwords use
+  password-manager paste; the manual keyboard remains available. Ports and
+  links stay the same. Off loopback, use HTTPS.
+
+**Full Changelog**: https://github.com/glim-sh/cuttle/compare/v0.17.4...v0.17.5
+
+## [0.17.4](https://github.com/glim-sh/cuttle/compare/v0.17.3...v0.17.4) - 2026-11-05
+
+### <!-- 2 -->🐛 Bug Fixes
+- **ci:** never cancel a main pipeline run in progress ([#156](https://github.com/glim-sh/cuttle/pull/156)) ([1625cf9](https://github.com/glim-sh/cuttle/commit/1625cf9d596d8b6b664fdeab9b7f8ac70e002680))
+  Release builds are no longer cancelled by a later merge to main, which
+  left v0.17.3 without its container image, binaries and Homebrew cask.
+  This release is the first to ship them since 0.17.2; skip 0.17.3,
+  nothing else to do.
+
+### <!-- 5 -->📚 Documentation
+- remote driving, egress and takeover-viewer research (2026-11-04) ([#153](https://github.com/glim-sh/cuttle/pull/153)) ([1d76b99](https://github.com/glim-sh/cuttle/commit/1d76b99eb06a9c7ebd7346ab3d1435cf79959a6c))
+
+**Full Changelog**: https://github.com/glim-sh/cuttle/compare/v0.17.3...v0.17.4
+
+## [0.17.3](https://github.com/glim-sh/cuttle/compare/v0.17.2...v0.17.3) - 2026-11-04
+
+### <!-- 2 -->🐛 Bug Fixes
+- **viewer:** forward noVNC's lock-state args so typing stops injecting CapsLock and NumLock ([#151](https://github.com/glim-sh/cuttle/pull/151)) ([b2b792c](https://github.com/glim-sh/cuttle/commit/b2b792c5bb04edc7fc1428748bb231d4025ce01f))
+  Typing through the browser viewer no longer sends a CapsLock and NumLock
+  tap before every key, a pattern any site could read as non-human;
+  key-to-screen latency also drops by about 13-16 ms. No action needed
+  beyond upgrading.
+
+### <!-- 6 -->🧹 Chores
+- **go:** bump to Go 1.27 ([#146](https://github.com/glim-sh/cuttle/pull/146)) ([3562b13](https://github.com/glim-sh/cuttle/commit/3562b131dc47804200a8a78d3aba88b42741b4d7))
+  Built with Go 1.27. Building cuttle from source now needs Go 1.27 or
+  newer; release binaries and the image are unaffected otherwise.
+- **browser:** bump the bundled playwright-cli to 0.1.23 ([#150](https://github.com/glim-sh/cuttle/pull/150)) ([6b3a612](https://github.com/glim-sh/cuttle/commit/6b3a61248c85ce583334d1646b590427bc4f7128))
+  The bundled driver is now playwright-cli 0.1.23 (from 0.1.20). It adds
+  `find --max-results`, which `cuttle pw` compacts like any other find,
+  keeps console and request history across navigations, and attaches more
+  reliably to browsers with discarded or crashed tabs. Nothing to do on
+  your side.
+
+**Full Changelog**: https://github.com/glim-sh/cuttle/compare/v0.17.2...v0.17.3
+
+## [0.17.2](https://github.com/glim-sh/cuttle/compare/v0.17.1...v0.17.2) - 2026-11-04
+
+### <!-- 2 -->🐛 Bug Fixes
+- **serve:** require a loopback peer for loopback-only routes ([#147](https://github.com/glim-sh/cuttle/pull/147)) ([4453245](https://github.com/glim-sh/cuttle/commit/44532457ffef4d973b3acc32b9af0cb329505198))
+  The daemon's secret, state, downloads, snapshot, auth, grab and lease
+  routes now answer only a loopback peer, whatever Host is sent. The CLI
+  reaches them over docker exec on local and ssh. A direct context or pool
+  client using them via a published port must call from inside the
+  container.
+
+### <!-- 5 -->📚 Documentation
+- **knowledge:** record recovered decisions and add a contributor guide ([#142](https://github.com/glim-sh/cuttle/pull/142)) ([2b6b504](https://github.com/glim-sh/cuttle/commit/2b6b50445af64dabc0fc8bfa12c9e5febce99bc4))
+  No change to cuttle itself: a contributor guide that points to the
+  recorded design decisions, and new knowledge-base records on canvas
+  noise, WebRTC pins, session profile durability and release recovery.
+- **serve:** a forced WebRTC IP overrides the policy, not hidden by it ([#143](https://github.com/glim-sh/cuttle/pull/143)) ([140328f](https://github.com/glim-sh/cuttle/commit/140328f13fc60bae6e328f99593b3f975bb999e6))
+  No change to cuttle itself: two code comments about WebRTC policy flags
+  now match what the browser does.
+
+**Full Changelog**: https://github.com/glim-sh/cuttle/compare/v0.17.1...v0.17.2
+
 ## [0.17.1](https://github.com/glim-sh/cuttle/compare/v0.17.0...v0.17.1) - 2026-10-26
 
 ### <!-- 2 -->🐛 Bug Fixes
