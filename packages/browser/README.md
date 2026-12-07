@@ -14,9 +14,9 @@ Full rationale and phase plan: `docs/plans/2607-23-self-hosted-chromium-build-pi
 
 ```
 patches/          forked from clark @ chromium-v148.0.7778.96-stealth5, since
-                  rebased onto 156 and owned here (clark is dormant at 148)
+                  rebased onto 158 and owned here (clark is dormant at 148)
   000-shared/     cuttle_fingerprint_switches.{h,cc}, cuttle_seed.{h,cc} (wired in by build-linux.sh)
-  00NN-*.patch    38 patches; applied with git apply (see "Patch-series contract")
+  00NN-*.patch    39 patches; applied with git apply (see "Patch-series contract")
 build/
   Dockerfile.linux  ubuntu:24.04 build image + pinned sccache
   build-linux.sh    runs in-container: sync, apply patches, gn gen, ninja, package
@@ -184,6 +184,25 @@ in [the knowledge finding](../../docs/knowledge/findings/chromium-bump-breaks-th
   git -C build/src/<dep> checkout -q --detach <sha>
   git -C build/src/<dep> fetch --depth=1 origin <sha>
   ```
+
+- **depot_tools changes how it runs gsutil.** 158 runs it with depot_tools' own
+  `sys.executable`, which lacks `gslib`, so every GCS dep failed. Stage 2b runs
+  the venv gsutil on its own shebang for every known shape and fails loudly on an
+  unknown one instead of reporting success.
+
+**Overlap the cold compile with the rebase.** A bump's first build is cold (new
+clang, new sources), and the ports take hours anyway. Once the new tree is
+synced and the ungoogled series applies, start a cache-warming build of the
+unpatched tree, then stop it whenever the ports land: `out/` and sccache keep
+what it compiled, and the real prep only recompiles what the series touches.
+
+```bash
+BROWSER_ALLOW_EMPTY_PATCHES=1 BROWSER_OUT_DIR=/work/dist-warm BROWSER_STAGE=prep packages/browser/build/run-build.sh foreground
+BROWSER_ALLOW_EMPTY_PATCHES=1 BROWSER_OUT_DIR=/work/dist-warm BROWSER_STAGE=build TARGET_CPU=x64 packages/browser/build/run-build.sh background
+```
+
+Keep its `BROWSER_OUT_DIR` apart: the arm64 warm build packages an unpatched
+tarball.
 
 ## Validate
 
@@ -533,7 +552,11 @@ warm cache volume keeps a rebuild to minutes.
    Triage needs no full prep: build a sparse tree of only the files the series
    touches (the new tag's content, `v8/` and `third_party/webrtc/` at their
    DEPS-pinned revisions, with the ungoogled series applied) and `git apply` our
-   series in order. On 156, 30 of 37 applied; `0007`, `0026`, `0055`, `0057`,
+   series in order. On 158, 29 of 38 applied: `0001` (vendor moved to
+   `NavigatorID`), `0005`, `0007`, `0055`, `0057` and `0064` drifted, `0056`
+   followed V8's inspector rewrite, `0062` the `ColorThemeInfo` signature, and
+   `0068` was retired because ungoogled 158 removes the same caller. On 156, 30
+   of 37 applied; `0007`, `0026`, `0055`, `0057`,
    `0061`, `0063` and `0067` needed ports. The notable upstream changes: `0055`
    now calls the 2-arg `ShuffleSubchannelColorData` and passes
    `ReadbackImagePixels` its new `source_size` argument; `0061` follows the
@@ -731,7 +754,7 @@ required - a bare `--fingerprint-voices` reads as an empty string, which is
 neither, so the list stays on.
 
 **stealth5 delta.** The series was forked from clark's stealth5 (24 patches) and
-is now 38. Added: `0027-analyser-node-noise`, cherry-picked during the 151
+is now 39. Added: `0027-analyser-node-noise`, cherry-picked during the 151
 rebase once retiring the parity gate removed the reason not to, the
 cuttle-authored `0052`, `0053` and `0054` (hence their `Cuttle*` symbols), and
 with 154 every patch from `0055` to `0065`: canvas noise, the CDP preview guard,
@@ -740,8 +763,10 @@ WebRTC candidates, the WebGL caps table, shader dialect and WebGPU adapter
 persona font (`0063`), the heap limit and the CPU performance tier, and `0066`,
 which keeps a Runtime-enabled driver's stack capture from making `new Error`
 cost grow with call depth, and `0067`, the persona's generic-font defaults and
-Mac ascent; with 156, `0068`, an ungoogled-compat fix for a dangling test-only
-call that broke the link. Dropped: `0041-chrome-stealth-defaults` (see the
+Mac ascent; with 158, `0069`, which switches off what real Chrome's variations
+seed switches off (Topics, Attribution Reporting, Fenced Frames), and `0070`,
+the persona's gzip OS byte and Blob native line endings. Dropped: `0068` (an
+ungoogled-compat fix for 156 that ungoogled 158 made unnecessary), `0041-chrome-stealth-defaults` (see the
 build-pipeline plan, L2), `0036-storage-estimate-from-cli` (stock 154 already
 reports a static quota, and the override created the tell it was meant to hide),
 and `0002-headless-window-chrome` and `0045-headless-user-agent` after the 154
