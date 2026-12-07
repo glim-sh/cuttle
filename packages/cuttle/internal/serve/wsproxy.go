@@ -942,7 +942,7 @@ var contextIdentityParams = []string{"proxyServer", "proxyBypassList"}
 // command. --allow-context-creation is about letting a driver HAVE a context, not
 // about letting it choose a different identity: a context created with its own
 // proxyServer egresses somewhere else while still presenting the seed's
-// fingerprint, timezone and WebRTC IP - incoherent on its face - and the
+// fingerprint and timezone - incoherent on its face - and the
 // proxy-auth injector would then answer that context's 407 with the SEED's stored
 // credentials, handing them to whatever host the driver named.
 func stripContextIdentityOverrides(data []byte) []byte {

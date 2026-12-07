@@ -4,7 +4,7 @@ title: Forced WebRTC gathers a loopback host candidate and supports TURN over TC
 description: Forced ICE confines host UDP to loopback and gathers no server-reflexive candidate. A reachable TURN server over TCP or TLS can add a relay candidate through the configured proxy.
 tags: [webrtc, proxy, dns, leak]
 status: stable
-generated: { by: codex/gpt-6, at: "2026-12-07T15:46:33Z" }
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-07T20:07:49Z" }
 sources:
   - id: patch
     resource: /packages/browser/patches/0057-webrtc-forced-loopback-ice.patch
@@ -52,10 +52,10 @@ TCP/TLS TURN server, only the loopback host path is available. Under
 so without one it gathers no candidates.[^patch][^turn]
 
 The presence of `--fingerprint-webrtc-ip` selects this behavior after the
-WebRTC handling policy is applied. The browser does not parse the value.
-The launcher still derives and passes an address on its existing launch
-paths. A literal `auto` that reaches the renderer also enables forced
-mode.[^patch][^pool]
+WebRTC handling policy is applied. The browser does not parse the value, so
+the daemon passes the switch bare, turns a client's `auto` into the bare
+switch, passes any other client value through unchecked, and looks up no exit
+IP for WebRTC.[^patch][^pool]
 
 In forced mode, WebRTC resolves only its own live loopback names in memory.
 For a TURN hostname, the failed lookup passes the original name to Chromium's

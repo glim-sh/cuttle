@@ -15,13 +15,6 @@ func EnsureProxyScheme(proxyURL string) string {
 	return "http://" + proxyURL
 }
 
-func extractProxyURLString(proxy string) string {
-	if proxy == "" {
-		return ""
-	}
-	return EnsureProxyScheme(proxy)
-}
-
 // NormalizeSocksStringURL re-encodes credentials in a proxy URL so Chromium's
 // parser does not truncate them at special characters. It is idempotent on
 // already-encoded input and passes unparseable input through unchanged.
@@ -78,27 +71,17 @@ func SplitProxyAuth(proxy string) (string, string, string) {
 	return stripped, rawUser, rawPass
 }
 
-// ResolveWebRTCArgs replaces --fingerprint-webrtc-ip=auto with the resolved
-// proxy exit IP. With no proxy or an unresolvable exit IP, the flag is dropped.
-// resolveExitIP is injected so callers can stub network access in tests.
-func ResolveWebRTCArgs(args []string, proxy string, resolveExitIP func(proxyURL string) string) []string {
-	if len(args) == 0 {
-		return args
-	}
+// ResolveWebRTCArgs turns --fingerprint-webrtc-ip=auto into the bare switch.
+// Patch 0057 enables forced WebRTC by the switch's presence and never reads its
+// value, so there is no exit IP to look up.
+func ResolveWebRTCArgs(args []string) []string {
 	idx := slices.Index(args, "--fingerprint-webrtc-ip=auto")
 	if idx == -1 {
 		return args
 	}
 	out := slices.Clone(args)
-	proxyURL := extractProxyURLString(proxy)
-	if proxyURL == "" {
-		return slices.Delete(out, idx, idx+1)
-	}
-	if exitIP := resolveExitIP(proxyURL); exitIP != "" {
-		out[idx] = "--fingerprint-webrtc-ip=" + exitIP
-		return out
-	}
-	return slices.Delete(out, idx, idx+1)
+	out[idx] = "--fingerprint-webrtc-ip"
+	return out
 }
 
 // assembleProxyURL builds a proxy URL from percent-encoded credentials and host

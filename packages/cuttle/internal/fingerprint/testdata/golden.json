@@ -12,7 +12,6 @@
     "--disable-background-timer-throttling",
     "--disable-back-forward-cache"
   ],
-  "exit_ip_stub": "203.0.113.7",
   "country_locale_map": {
     "US": "en-US",
     "GB": "en-GB",
@@ -730,8 +729,6 @@
         "--fingerprint=1",
         "--no-sandbox"
       ],
-      "proxy": "http://proxy.example:8080",
-      "exit_ip": "203.0.113.7",
       "output": [
         "--fingerprint=1",
         "--no-sandbox"
@@ -741,39 +738,26 @@
       "input_args": [
         "--fingerprint-webrtc-ip=auto"
       ],
-      "proxy": "http://proxy.example:8080",
-      "exit_ip": "203.0.113.7",
       "output": [
-        "--fingerprint-webrtc-ip=203.0.113.7"
+        "--fingerprint-webrtc-ip"
       ]
-    },
-    {
-      "input_args": [
-        "--fingerprint-webrtc-ip=auto"
-      ],
-      "proxy": "socks5://proxy.example:1080",
-      "exit_ip": "203.0.113.7",
-      "output": [
-        "--fingerprint-webrtc-ip=203.0.113.7"
-      ]
-    },
-    {
-      "input_args": [
-        "--fingerprint-webrtc-ip=auto"
-      ],
-      "proxy": null,
-      "exit_ip": "203.0.113.7",
-      "output": []
     },
     {
       "input_args": [
         "--x",
         "--fingerprint-webrtc-ip=auto"
       ],
-      "proxy": "http://proxy.example:8080",
-      "exit_ip": null,
       "output": [
-        "--x"
+        "--x",
+        "--fingerprint-webrtc-ip"
+      ]
+    },
+    {
+      "input_args": [
+        "--fingerprint-webrtc-ip=203.0.113.7"
+      ],
+      "output": [
+        "--fingerprint-webrtc-ip=203.0.113.7"
       ]
     }
   ],
@@ -939,7 +923,8 @@
         "--no-sandbox",
         "--test-type",
         "--fingerprint=55555",
-        "--fingerprint-platform=windows"
+        "--fingerprint-platform=windows",
+        "--fingerprint-webrtc-ip"
       ]
     },
     {
@@ -968,6 +953,7 @@
         "--test-type",
         "--fingerprint=55555",
         "--fingerprint-platform=windows",
+        "--fingerprint-webrtc-ip",
         "--fingerprint-timezone=America/New_York",
         "--fingerprint-locale=en-US"
       ]
@@ -998,7 +984,7 @@
         "--fingerprint=55555",
         "--fingerprint-platform=windows",
         "--proxy-server=http://proxy.example:8080",
-        "--fingerprint-webrtc-ip=203.0.113.7"
+        "--fingerprint-webrtc-ip"
       ]
     },
     {
@@ -1029,7 +1015,7 @@
         "--fingerprint=55555",
         "--fingerprint-platform=windows",
         "--proxy-server=http://proxy.example:8080",
-        "--fingerprint-webrtc-ip=203.0.113.7",
+        "--fingerprint-webrtc-ip",
         "--fingerprint-timezone=America/New_York",
         "--fingerprint-locale=en-US"
       ]
@@ -1060,7 +1046,7 @@
         "--fingerprint=55555",
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://proxy.example:1080",
-        "--fingerprint-webrtc-ip=203.0.113.7"
+        "--fingerprint-webrtc-ip"
       ]
     },
     {
@@ -1091,7 +1077,7 @@
         "--fingerprint=55555",
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://proxy.example:1080",
-        "--fingerprint-webrtc-ip=203.0.113.7",
+        "--fingerprint-webrtc-ip",
         "--fingerprint-timezone=America/New_York",
         "--fingerprint-locale=en-US"
       ]
@@ -1122,7 +1108,7 @@
         "--fingerprint=55555",
         "--fingerprint-platform=windows",
         "--proxy-server=http://proxy.example:8080",
-        "--fingerprint-webrtc-ip=203.0.113.7"
+        "--fingerprint-webrtc-ip"
       ]
     },
     {
@@ -1153,7 +1139,7 @@
         "--fingerprint=55555",
         "--fingerprint-platform=windows",
         "--proxy-server=http://proxy.example:8080",
-        "--fingerprint-webrtc-ip=203.0.113.7",
+        "--fingerprint-webrtc-ip",
         "--fingerprint-timezone=America/New_York",
         "--fingerprint-locale=en-US"
       ]
@@ -1184,7 +1170,7 @@
         "--fingerprint=55555",
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://user:p%40ss@proxy.example:1080",
-        "--fingerprint-webrtc-ip=203.0.113.7"
+        "--fingerprint-webrtc-ip"
       ]
     },
     {
@@ -1215,7 +1201,7 @@
         "--fingerprint=55555",
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://user:p%40ss@proxy.example:1080",
-        "--fingerprint-webrtc-ip=203.0.113.7",
+        "--fingerprint-webrtc-ip",
         "--fingerprint-timezone=America/New_York",
         "--fingerprint-locale=en-US"
       ]
@@ -1246,7 +1232,7 @@
         "--fingerprint=55555",
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://user:p%40ss%3Dword@proxy.example:1080",
-        "--fingerprint-webrtc-ip=203.0.113.7"
+        "--fingerprint-webrtc-ip"
       ]
     },
     {
@@ -1277,7 +1263,7 @@
         "--fingerprint=55555",
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://user:p%40ss%3Dword@proxy.example:1080",
-        "--fingerprint-webrtc-ip=203.0.113.7",
+        "--fingerprint-webrtc-ip",
         "--fingerprint-timezone=America/New_York",
         "--fingerprint-locale=en-US"
       ]
@@ -1305,7 +1291,8 @@
         "--no-sandbox",
         "--test-type",
         "--fingerprint=12345",
-        "--fingerprint-platform=windows"
+        "--fingerprint-platform=windows",
+        "--fingerprint-webrtc-ip"
       ]
     },
     {
@@ -1334,6 +1321,7 @@
         "--test-type",
         "--fingerprint=12345",
         "--fingerprint-platform=windows",
+        "--fingerprint-webrtc-ip",
         "--fingerprint-timezone=America/New_York",
         "--fingerprint-locale=en-US"
       ]
@@ -1364,7 +1352,7 @@
         "--fingerprint=12345",
         "--fingerprint-platform=windows",
         "--proxy-server=http://proxy.example:8080",
-        "--fingerprint-webrtc-ip=203.0.113.7"
+        "--fingerprint-webrtc-ip"
       ]
     },
     {
@@ -1395,7 +1383,7 @@
         "--fingerprint=12345",
         "--fingerprint-platform=windows",
         "--proxy-server=http://proxy.example:8080",
-        "--fingerprint-webrtc-ip=203.0.113.7",
+        "--fingerprint-webrtc-ip",
         "--fingerprint-timezone=America/New_York",
         "--fingerprint-locale=en-US"
       ]
@@ -1426,7 +1414,7 @@
         "--fingerprint=12345",
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://proxy.example:1080",
-        "--fingerprint-webrtc-ip=203.0.113.7"
+        "--fingerprint-webrtc-ip"
       ]
     },
     {
@@ -1457,7 +1445,7 @@
         "--fingerprint=12345",
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://proxy.example:1080",
-        "--fingerprint-webrtc-ip=203.0.113.7",
+        "--fingerprint-webrtc-ip",
         "--fingerprint-timezone=America/New_York",
         "--fingerprint-locale=en-US"
       ]
@@ -1488,7 +1476,7 @@
         "--fingerprint=12345",
         "--fingerprint-platform=windows",
         "--proxy-server=http://proxy.example:8080",
-        "--fingerprint-webrtc-ip=203.0.113.7"
+        "--fingerprint-webrtc-ip"
       ]
     },
     {
@@ -1519,7 +1507,7 @@
         "--fingerprint=12345",
         "--fingerprint-platform=windows",
         "--proxy-server=http://proxy.example:8080",
-        "--fingerprint-webrtc-ip=203.0.113.7",
+        "--fingerprint-webrtc-ip",
         "--fingerprint-timezone=America/New_York",
         "--fingerprint-locale=en-US"
       ]
@@ -1550,7 +1538,7 @@
         "--fingerprint=12345",
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://user:p%40ss@proxy.example:1080",
-        "--fingerprint-webrtc-ip=203.0.113.7"
+        "--fingerprint-webrtc-ip"
       ]
     },
     {
@@ -1581,7 +1569,7 @@
         "--fingerprint=12345",
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://user:p%40ss@proxy.example:1080",
-        "--fingerprint-webrtc-ip=203.0.113.7",
+        "--fingerprint-webrtc-ip",
         "--fingerprint-timezone=America/New_York",
         "--fingerprint-locale=en-US"
       ]
@@ -1612,7 +1600,7 @@
         "--fingerprint=12345",
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://user:p%40ss%3Dword@proxy.example:1080",
-        "--fingerprint-webrtc-ip=203.0.113.7"
+        "--fingerprint-webrtc-ip"
       ]
     },
     {
@@ -1643,7 +1631,7 @@
         "--fingerprint=12345",
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://user:p%40ss%3Dword@proxy.example:1080",
-        "--fingerprint-webrtc-ip=203.0.113.7",
+        "--fingerprint-webrtc-ip",
         "--fingerprint-timezone=America/New_York",
         "--fingerprint-locale=en-US"
       ]

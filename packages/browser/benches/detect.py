@@ -118,15 +118,13 @@ PREFS = (Path(os.environ["PROFILE_PREFS_JSON"]) if os.environ.get("PROFILE_PREFS
 if not PREFS.exists() and not MERGING:
     sys.exit(f"ERROR: profile prefs not found at {PREFS}. Set PROFILE_PREFS_JSON to "
              "packages/cuttle/internal/serve/testdata/fresh-profile-prefs.json.")
-# pool.go forces --fingerprint-webrtc-ip to the resolved exit IP on every launch
-# whose geo resolves, direct or proxied, which turns on patch 0057's forced mode
-# (one .local host candidate, STUN off, TURN over TCP/TLS only). The same geo
-# gives the persona its zone and locale, which BuildArgs emits as
+# pool.go passes a bare --fingerprint-webrtc-ip to every direct launch and every
+# launch whose geo follows its proxy, which turns on patch 0057's forced mode
+# (one .local host candidate, STUN off, TURN over TCP/TLS only). The geo gives
+# the persona its zone and locale, which BuildArgs emits as
 # --fingerprint-timezone and --fingerprint-locale. The golden stops
 # short of the geo and cannot carry any of them, so production_args() appends
-# them: a documentation-range IP stands in for the egress so none lands in a
-# checkpoint, and probes.PERSONA_TIMEZONE with en-US for the geo.
-WEBRTC_IP = "203.0.113.7"
+# them, with probes.PERSONA_TIMEZONE and en-US for the geo.
 PERSONA_LOCALE = "en-US"
 PORT = int(os.environ.get("DETECT_CDP_PORT", "9971"))
 DABI_URL = "https://deviceandbrowserinfo.com/are_you_a_bot"
@@ -222,7 +220,7 @@ def production_args() -> list[str]:
             break
     if len(parts) < 2:
         sys.exit(f"ERROR: could not compose {ARCH} argv from {GOLDEN}")
-    parts.append([f"--fingerprint-webrtc-ip={WEBRTC_IP}",
+    parts.append(["--fingerprint-webrtc-ip",
                   f"--fingerprint-timezone={probes.PERSONA_TIMEZONE}",
                   f"--fingerprint-locale={PERSONA_LOCALE}"])
     merged: dict[str, str] = {}

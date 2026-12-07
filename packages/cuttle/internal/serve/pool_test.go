@@ -181,19 +181,6 @@ func TestGetOrLaunchDefaultProxyInheritance(t *testing.T) {
 			t.Errorf("credentials leaked into argv: %q", a)
 		}
 	}
-	// Without these ICE enumerates the real interfaces and STUN leaks the real
-	// egress, contradicting the seed's proxy-derived geo. The fingerprint golden
-	// does not cover them (they are appended here, not in BuildArgs), so this is
-	// their only tripwire.
-	for _, want := range []string{
-		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-		"--webrtc-ip-handling-policy=disable_non_proxied_udp",
-		"--fingerprint-webrtc-no-local-dns",
-	} {
-		if !slices.Contains(fl.lastArgs(), want) {
-			t.Errorf("proxied seed missing %s: %v", want, fl.lastArgs())
-		}
-	}
 }
 
 // A direct-egress seed has no proxy to confine WebRTC to, so the policy flags
@@ -215,66 +202,103 @@ func TestGetOrLaunchNoWebRTCPolicyWithoutProxy(t *testing.T) {
 
 var errNoExitIP = errors.New("no exit ip")
 
-// A forced WebRTC IP replaces the policy: its presence confines ICE to one
-// loopback <uuid>.local host candidate plus TURN over TCP or TLS through the
-// proxy, overriding any policy. With no IP the proxied seed keeps the policy
-// (fail closed).
-func TestGetOrLaunchWebRTCIPReplacesPolicy(t *testing.T) {
-	t.Parallel()
-	hasPolicy := func(args []string) bool {
-		return slices.ContainsFunc(args, func(a string) bool {
-			return strings.HasSuffix(a, "-ip-handling-policy=disable_non_proxied_udp")
-		})
+// webrtcSwitch returns the --fingerprint-webrtc-ip arg Chrome would see, or "".
+func webrtcSwitch(args []string) string {
+	got := ""
+	for _, a := range args {
+		if a == "--fingerprint-webrtc-ip" || strings.HasPrefix(a, "--fingerprint-webrtc-ip=") {
+			got = a
+		}
 	}
+	return got
+}
+
+// The presence of --fingerprint-webrtc-ip forces WebRTC to one loopback
+// <uuid>.local host candidate plus TURN over TCP or TLS through the proxy,
+// overriding any policy; its value is never read, so no case depends on an
+// exit-IP lookup (every one fails here, as behind a fail-closed gateway). A
+// proxied seed without the switch keeps the fail-closed policy flags. The
+// fingerprint golden does not cover these flags (they are appended in
+// getOrLaunch, not in BuildArgs), so this is their only tripwire.
+func TestGetOrLaunchForcedWebRTCReplacesPolicy(t *testing.T) {
+	t.Parallel()
+	const proxy = "http://p.example:8080"
+	failClosed := []string{
+		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+		"--webrtc-ip-handling-policy=disable_non_proxied_udp",
+		"--fingerprint-webrtc-no-local-dns",
+	}
+	callerPolicy := "--webrtc-ip-handling-policy=default"
 	cases := []struct {
 		name       string
+		cfg        serveConfig
 		req        connectRequest
-		exitIP     string
-		wantIPArg  string
+		wantSwitch string
 		wantPolicy bool
 	}{
-		{"proxied pinned ip", connectRequest{seed: "s1", proxy: "http://p.example:8080", extraArgs: []string{"--fingerprint-webrtc-ip=203.0.113.7"}}, "", "--fingerprint-webrtc-ip=203.0.113.7", false},
-		{"proxied geoip ip", connectRequest{seed: "s1", proxy: "http://p.example:8080", geoip: true}, "203.0.113.7", "--fingerprint-webrtc-ip=203.0.113.7", false},
-		{"proxied geoip no ip", connectRequest{seed: "s1", proxy: "http://p.example:8080", geoip: true}, "", "", true},
-		{"proxied invalid ip", connectRequest{seed: "s1", proxy: "http://p.example:8080", extraArgs: []string{"--fingerprint-webrtc-ip=bogus"}}, "", "", true},
-		{"proxied zoned ip", connectRequest{seed: "s1", proxy: "http://p.example:8080", extraArgs: []string{"--fingerprint-webrtc-ip=fe80::1%eth0"}}, "", "", true},
-		{"direct egress ip", connectRequest{seed: "s1"}, "198.51.100.4", "--fingerprint-webrtc-ip=198.51.100.4", false},
-		{"direct pinned tz still gets ip", connectRequest{seed: "s1", timezone: "Europe/Berlin"}, "198.51.100.4", "--fingerprint-webrtc-ip=198.51.100.4", false},
-		{"direct pinned tz auto ip", connectRequest{seed: "s1", timezone: "Europe/Berlin", extraArgs: []string{"--fingerprint-webrtc-ip=auto"}}, "198.51.100.4", "--fingerprint-webrtc-ip=198.51.100.4", false},
-		{"direct no ip", connectRequest{seed: "s1"}, "", "", false},
-		{"caller policy skips derived ip", connectRequest{seed: "s1", extraArgs: []string{"--webrtc-ip-handling-policy=default"}}, "198.51.100.4", "", false},
+		{"default proxy", serveConfig{proxy: proxy}, connectRequest{seed: "s1"}, "--fingerprint-webrtc-ip", false},
+		{"proxied geoip", serveConfig{}, connectRequest{seed: "s1", proxy: proxy, geoip: true}, "--fingerprint-webrtc-ip", false},
+		{"proxied without geoip", serveConfig{}, connectRequest{seed: "s1", proxy: proxy}, "", true},
+		{"proxied auto", serveConfig{}, connectRequest{seed: "s1", proxy: proxy, extraArgs: []string{"--fingerprint-webrtc-ip=auto"}}, "--fingerprint-webrtc-ip", false},
+		{"proxied pinned ip", serveConfig{}, connectRequest{seed: "s1", proxy: proxy, extraArgs: []string{"--fingerprint-webrtc-ip=203.0.113.7"}}, "--fingerprint-webrtc-ip=203.0.113.7", false},
+		{"proxied value is not parsed", serveConfig{}, connectRequest{seed: "s1", proxy: proxy, extraArgs: []string{"--fingerprint-webrtc-ip=bogus"}}, "--fingerprint-webrtc-ip=bogus", false},
+		{"proxied caller policy", serveConfig{}, connectRequest{seed: "s1", proxy: proxy, geoip: true, extraArgs: []string{callerPolicy}}, "", false},
+		{"direct", serveConfig{}, connectRequest{seed: "s1"}, "--fingerprint-webrtc-ip", false},
+		{"direct pinned tz auto", serveConfig{}, connectRequest{seed: "s1", timezone: "Europe/Berlin", extraArgs: []string{"--fingerprint-webrtc-ip=auto"}}, "--fingerprint-webrtc-ip", false},
+		{"direct caller policy", serveConfig{}, connectRequest{seed: "s1", extraArgs: []string{callerPolicy}}, "", false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			fl := &fakeLauncher{port: 5100}
-			pool := newTestPool(t, serveConfig{}, fl.toLauncher())
-			pool.geo = fingerprint.GeoResolver{ExitIP: func(string) (string, error) {
-				if c.exitIP == "" {
-					return "", errNoExitIP
-				}
-				return c.exitIP, nil
-			}}
+			pool := newTestPool(t, c.cfg, fl.toLauncher())
+			pool.geo = fingerprint.GeoResolver{ExitIP: func(string) (string, error) { return "", errNoExitIP }}
 			if _, err := pool.getOrLaunch(context.Background(), c.req); err != nil {
 				t.Fatalf("getOrLaunch: %v", err)
 			}
 			args := fl.lastArgs()
-			if c.wantIPArg != "" && !slices.Contains(args, c.wantIPArg) {
-				t.Errorf("missing %s: %v", c.wantIPArg, args)
+			if got := webrtcSwitch(args); got != c.wantSwitch {
+				t.Errorf("webrtc switch=%q, want %q: %v", got, c.wantSwitch, args)
 			}
-			if c.wantIPArg == "" && slices.ContainsFunc(args, func(a string) bool {
-				return strings.HasPrefix(a, "--fingerprint-webrtc-ip=") && !slices.Contains(c.req.extraArgs, a)
-			}) {
-				t.Errorf("unexpected webrtc ip: %v", args)
-			}
-			if got := hasPolicy(args); got != c.wantPolicy {
-				t.Errorf("policy flags present=%v, want %v: %v", got, c.wantPolicy, args)
-			}
-			if got := slices.Contains(args, "--fingerprint-webrtc-no-local-dns"); got != c.wantPolicy {
-				t.Errorf("no-local-dns present=%v, want %v: %v", got, c.wantPolicy, args)
+			for _, flag := range failClosed {
+				if got := slices.Contains(args, flag); got != c.wantPolicy {
+					t.Errorf("%s present=%v, want %v: %v", flag, got, c.wantPolicy, args)
+				}
 			}
 		})
 	}
+}
+
+// countingGeo stubs both geo lookups - the exit-IP echo and the geo DB - and
+// counts them.
+type countingGeo struct {
+	mu        sync.Mutex
+	exit, db  int
+	exitIP    string
+	exitIPErr error
+}
+
+func (g *countingGeo) resolver() fingerprint.GeoResolver {
+	return fingerprint.GeoResolver{
+		ExitIP: func(string) (string, error) {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			g.exit++
+			return g.exitIP, g.exitIPErr
+		},
+		DBPath: func() string {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			g.db++
+			return ""
+		},
+	}
+}
+
+func (g *countingGeo) counts() (int, int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.exit, g.db
 }
 
 // The server default proxy has no connection to ask for geoip, so its geo must
@@ -297,32 +321,67 @@ func TestDefaultProxyResolvesGeo(t *testing.T) {
 			t.Parallel()
 			fl := &fakeLauncher{port: 5100}
 			pool := newTestPool(t, c.cfg, fl.toLauncher())
-			pool.geo = fingerprint.GeoResolver{ExitIP: func(string) (string, error) { return "203.0.113.7", nil }}
+			geo := &countingGeo{exitIP: "203.0.113.7"}
+			pool.geo = geo.resolver()
 			if _, err := pool.getOrLaunch(context.Background(), c.req); err != nil {
 				t.Fatalf("getOrLaunch: %v", err)
 			}
-			if got := slices.Contains(fl.lastArgs(), "--fingerprint-webrtc-ip=203.0.113.7"); got != c.wantGeo {
-				t.Errorf("exit-ip webrtc arg present=%v, want %v: %v", got, c.wantGeo, fl.lastArgs())
+			if exit, _ := geo.counts(); (exit > 0) != c.wantGeo {
+				t.Errorf("geo lookups=%d, want geo resolved=%v", exit, c.wantGeo)
 			}
 		})
 	}
 }
 
-func TestDirectEgressGeoLookupsAreCachedAndSkippedWhenPinned(t *testing.T) {
+// --fingerprint-webrtc-ip carries no address, so a launch whose timezone and
+// locale are both pinned has nothing to look up: no exit-IP request (behind a
+// fail-closed gateway, a refused one) and no geo DB, proxied or direct. A direct
+// seed fills only a missing timezone, so a pinned timezone alone suffices there.
+func TestPinnedGeoSkipsExitIPLookup(t *testing.T) {
 	t.Parallel()
-	var mu sync.Mutex
-	calls, ip := 0, ""
+	const proxy = "http://p.example:8080"
+	cases := []struct {
+		name string
+		cfg  serveConfig
+		req  connectRequest
+	}{
+		{"default proxy", serveConfig{proxy: proxy, defaultTimezone: "Europe/Berlin", defaultLocale: "de-DE"}, connectRequest{seed: "s1"}},
+		{"default proxy, session", serveConfig{mode: modeSession, proxy: proxy, defaultTimezone: "Europe/Berlin", defaultLocale: "de-DE"}, connectRequest{}},
+		{"connection proxy with geoip", serveConfig{}, connectRequest{seed: "s1", proxy: proxy, geoip: true, timezone: "Europe/Berlin", locale: "de-DE"}},
+		{"connection proxy with auto", serveConfig{}, connectRequest{seed: "s1", proxy: proxy, timezone: "Europe/Berlin", locale: "de-DE", extraArgs: []string{"--fingerprint-webrtc-ip=auto"}}},
+		{"direct", serveConfig{}, connectRequest{seed: "s1", timezone: "Europe/Berlin", locale: "de-DE"}},
+		{"direct, timezone only", serveConfig{}, connectRequest{seed: "s1", timezone: "Europe/Berlin"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			fl := &fakeLauncher{port: 5100}
+			pool := newTestPool(t, c.cfg, fl.toLauncher())
+			geo := &countingGeo{exitIP: "203.0.113.7"}
+			pool.geo = geo.resolver()
+			if _, err := pool.getOrLaunch(context.Background(), c.req); err != nil {
+				t.Fatalf("getOrLaunch: %v", err)
+			}
+			if exit, db := geo.counts(); exit != 0 || db != 0 {
+				t.Errorf("exit-ip lookups=%d geo db lookups=%d, want 0 and 0", exit, db)
+			}
+			args := fl.lastArgs()
+			if got := webrtcSwitch(args); got != "--fingerprint-webrtc-ip" {
+				t.Errorf("webrtc switch=%q, want the bare switch: %v", got, args)
+			}
+			if !slices.Contains(args, "--fingerprint-timezone=Europe/Berlin") {
+				t.Errorf("pinned timezone lost: %v", args)
+			}
+		})
+	}
+}
+
+func TestDirectEgressGeoLookupsAreCached(t *testing.T) {
+	t.Parallel()
 	fl := &fakeLauncher{port: 5100}
 	pool := newTestPool(t, serveConfig{}, fl.toLauncher())
-	pool.geo = fingerprint.GeoResolver{ExitIP: func(string) (string, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		calls++
-		if ip == "" {
-			return "", errNoExitIP
-		}
-		return ip, nil
-	}}
+	geo := &countingGeo{exitIPErr: errNoExitIP}
+	pool.geo = geo.resolver()
 	launch := func(req connectRequest) {
 		t.Helper()
 		if _, err := pool.getOrLaunch(context.Background(), req); err != nil {
@@ -331,92 +390,38 @@ func TestDirectEgressGeoLookupsAreCachedAndSkippedWhenPinned(t *testing.T) {
 	}
 	wantCalls := func(want int) {
 		t.Helper()
-		mu.Lock()
-		defer mu.Unlock()
-		if calls != want {
-			t.Fatalf("egress lookups=%d, want %d", calls, want)
+		if exit, _ := geo.counts(); exit != want {
+			t.Fatalf("egress lookups=%d, want %d", exit, want)
 		}
 	}
 
-	launch(connectRequest{seed: "pinned", timezone: "Europe/Berlin", extraArgs: []string{"--fingerprint-webrtc-ip=203.0.113.7"}})
-	wantCalls(0)
 	launch(connectRequest{seed: "fail1"})
 	launch(connectRequest{seed: "fail2"})
 	wantCalls(1) // a failure is negative-cached
 
-	mu.Lock()
-	ip = "198.51.100.4"
-	mu.Unlock()
+	geo.mu.Lock()
+	geo.exitIP, geo.exitIPErr = "198.51.100.4", nil
+	geo.mu.Unlock()
 	pool.directGeoMu.Lock()
 	pool.directGeoUntil = time.Time{}
 	pool.directGeoMu.Unlock()
 	launch(connectRequest{seed: "ok1"})
 	launch(connectRequest{seed: "ok2"})
 	wantCalls(2)
-	if !slices.Contains(fl.lastArgs(), "--fingerprint-webrtc-ip=198.51.100.4") {
-		t.Errorf("cached egress ip not applied: %v", fl.lastArgs())
-	}
-
-	pool.directGeoMu.Lock()
-	pool.directGeoUntil = time.Now().Add(-time.Second)
-	pool.directGeoMu.Unlock()
-	launch(connectRequest{seed: "ok3"})
-	wantCalls(3) // an expired success is re-resolved
-}
-
-// A pinned timezone needs only the egress IP, so it must not open (or download)
-// the geo DB, and its IP-only entry must not answer a seed that needs the
-// timezone. A resolved IP without a timezone is retried after the short TTL.
-func TestDirectEgressGeoPinnedTZSkipsGeoDB(t *testing.T) {
-	t.Parallel()
-	var mu sync.Mutex
-	exitCalls, dbCalls := 0, 0
-	fl := &fakeLauncher{port: 5100}
-	pool := newTestPool(t, serveConfig{}, fl.toLauncher())
-	pool.geo = fingerprint.GeoResolver{
-		ExitIP: func(string) (string, error) {
-			mu.Lock()
-			defer mu.Unlock()
-			exitCalls++
-			return "198.51.100.4", nil
-		},
-		DBPath: func() string {
-			mu.Lock()
-			defer mu.Unlock()
-			dbCalls++
-			return ""
-		},
-	}
-	launch := func(req connectRequest) {
-		t.Helper()
-		if _, err := pool.getOrLaunch(context.Background(), req); err != nil {
-			t.Fatalf("getOrLaunch: %v", err)
-		}
-	}
-	want := func(exit, db int) {
-		t.Helper()
-		mu.Lock()
-		defer mu.Unlock()
-		if exitCalls != exit || dbCalls != db {
-			t.Fatalf("exit lookups=%d db lookups=%d, want %d and %d", exitCalls, dbCalls, exit, db)
-		}
-	}
-
-	launch(connectRequest{seed: "pinned1", timezone: "Europe/Berlin"})
-	launch(connectRequest{seed: "pinned2", timezone: "Europe/Berlin"})
-	want(1, 0)
-	if !slices.Contains(fl.lastArgs(), "--fingerprint-webrtc-ip=198.51.100.4") {
-		t.Errorf("pinned tz lost the egress ip: %v", fl.lastArgs())
-	}
-
-	launch(connectRequest{seed: "unpinned"})
-	want(2, 1)
+	// The stub has no geo DB, so the IP resolves to no timezone, which is
+	// retried after the short TTL.
 	pool.directGeoMu.Lock()
 	ttl := time.Until(pool.directGeoUntil)
 	pool.directGeoMu.Unlock()
 	if ttl > directGeoFailTTL {
 		t.Errorf("an ip without a timezone is cached for %v, want at most %v", ttl, directGeoFailTTL)
 	}
+
+	pool.directGeoMu.Lock()
+	pool.directGeoUntil = time.Now().Add(-time.Second)
+	pool.directGeoMu.Unlock()
+	launch(connectRequest{seed: "ok3"})
+	wantCalls(3) // an expired entry is re-resolved
 }
 
 func TestGetOrLaunchExplicitProxyOverridesDefault(t *testing.T) {

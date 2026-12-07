@@ -897,7 +897,7 @@ def webrtc_checks(profile_args: list[str]) -> None:
                lambda v: v == "0", "0 - STUN is off in forced mode, nothing is sent")
 
     # Without the switch ungoogled's disable_non_proxied_udp default must still
-    # hold, which is what the daemon relies on when no exit IP resolves.
+    # hold.
     with udp_listener() as (ice_url, packets), launch(*profile_args):
         time.sleep(0.5)
         out = cdp_eval(_webrtc_gather_js(ice_url))
