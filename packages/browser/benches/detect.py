@@ -28,24 +28,38 @@ What it runs, and why each one earns its place:
                       driver runs in and every other section avoids (#50)
   CreepJS             persona coherence (platformEstimate reads the font pack)
                       and whether our OWN spoofs are named as lies
-  are_you_a_bot       the only public source of isAutomatedWithCDP and
-                      hasCDPMouseLeak - our largest structural exposure, since
-                      we dispatch input over raw CDP
-  botstop             an independent verdict from a live production engine;
-                      no signal breakdown by design, so a smoke alarm not a
-                      diagnostic
+  are_you_a_bot       isAutomatedWithCDP and friends, over repeated loads
+  CDP mouse leak      hasCDPMouseLeak from dabi's login form, filled in and
+                      submitted on production's input path - the page scores
+                      nothing until the form is submitted
+  botstop             a live production verdict and, since v12, the signals
+                      behind it
+  rebrowser           driver-layer leaks (popup blocking, Runtime.enable, ...),
+                      once with Runtime off and once on
+  fingerprint-scan    the automation artifacts window.FINGERPRINT_SCAN reports,
+                      and its drifting bot score
+  pixelscan,          weak targets kept for continuity: verdict, masking and
+  BrowserScan,        tampering fields recorded as data, never asserted
+  IPHey, Fingerprint
+  playground
   tcp/ip classify     the OS guess from our TCP SYN, which is structurally the
                       container's Linux and contradicts both personas
 
 Every external section is isolated: a third-party page being down, slow or
 restructured degrades one line and never fails the run. None of this is a gate.
+Detector pages are read from an isolated world wherever the value is in the DOM,
+and values that look like an IP address are withheld, because the metrics file
+becomes the committed posture.json.
 
 Usage: BROWSER_BINARY_PATH=... detect.py <windows|macos>   (needs DISPLAY)
 """
 from __future__ import annotations
 
 import json
+import math
 import os
+import random
+import re
 import shutil
 import subprocess
 import sys
@@ -113,6 +127,11 @@ WEBRTC_IP = "203.0.113.7"
 PORT = int(os.environ.get("DETECT_CDP_PORT", "9971"))
 DABI_URL = "https://deviceandbrowserinfo.com/are_you_a_bot"
 DABI_LOADS = 5  # misses a check that flags 7 loads in 10 once in ~400 runs
+DABI_INTERACTIONS_URL = "https://deviceandbrowserinfo.com/are_you_a_bot_interactions"
+# A throwaway login the form's own validation accepts (a password of 8+ characters
+# with one of > ! ? @ # $ &), typed only from characters key_of knows.
+DABI_LOGIN = ("probe@example.com", "Harbor!lamp42")
+REBROWSER_URL = "https://bot-detector.rebrowser.net/"
 
 
 def _preflight_shm() -> None:
@@ -248,9 +267,11 @@ class Session:
             if msg.get("id") == self._id:
                 return msg
 
-    def eval(self, expr: str, await_promise: bool = False):
-        r = self.cmd("Runtime.evaluate", {"expression": expr, "returnByValue": True,
-                                          "awaitPromise": await_promise})
+    def eval(self, expr: str, await_promise: bool = False, context: int | None = None):
+        params = {"expression": expr, "returnByValue": True, "awaitPromise": await_promise}
+        if context is not None:
+            params["contextId"] = context
+        r = self.cmd("Runtime.evaluate", params)
         return r.get("result", {}).get("result", {}).get("value")
 
     def reconnect(self) -> None:
@@ -458,7 +479,7 @@ def creepjs(s: Session) -> None:
 # fires 4 of them.
 REFERENCE = {
     "macos": {
-        "source": "real Chrome 154.0.8037.58 / macOS / headed",
+        "source": "real Chrome 156.0.8078.47 / macOS / headed",
         "headlessRating": 0,
         "stealthRating": 0,
         "likeHeadlessRating": 25,
@@ -468,7 +489,7 @@ REFERENCE = {
         "lies": set(),
     },
     "windows": {
-        "source": "real Chrome 154.0.8037.58 / Windows 11 / headed",
+        "source": "real Chrome 156.0.8078.47 / Windows 11 / headed",
         "headlessRating": 0,
         "stealthRating": 0,
         "likeHeadlessRating": 19,
@@ -513,6 +534,195 @@ def body_json(s: Session, url: str, settle: int = 8):
     if not d:
         raise ValueError(f"no JSON in body ({len(txt)} chars)")
     return d
+
+
+class NoResult(Exception):
+    """A detector page never produced its answer; the message says what it showed."""
+
+
+# The metrics file becomes posture.json in a public repo, and several detector
+# pages print the exit IP in the same text a value is read from. N.0.0.0 is
+# exempt: it is the reduced Chrome version every UA carries, never a host.
+_ADDRESS = re.compile(r"\b(?!\d{1,3}\.0\.0\.0\b)(?:\d{1,3}\.){3}\d{1,3}\b"
+                      r"|\b(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{1,4}\b", re.I)
+
+
+def scrub(value):
+    if isinstance(value, str):
+        return _ADDRESS.sub("<ip>", value)
+    if isinstance(value, list):
+        return [scrub(v) for v in value]
+    if isinstance(value, dict):
+        return {k: scrub(v) for k, v in value.items()}
+    return value
+
+
+def unavailable(key: str, name: str, e: Exception) -> None:
+    """Record a page that gave no answer, with what it showed instead as the value."""
+    print(f"  UNAVAILABLE: {e}")
+    METRICS[key] = {"unavailable": scrub(str(e))}
+    record(name, None, scrub(str(e)))
+
+
+def open_page(s: Session, url: str, isolated: bool = True) -> int | None:
+    """Navigate, wait for the new document, and return an isolated world on it.
+
+    That is the world the humanizer's probes and Playwright's utility scripts read
+    from. Detector pages hook main-world natives to catch drivers - dabi wraps
+    querySelector and keeps its callers' stacks, rebrowser wraps getElementById and
+    getElementsByClassName - so a main-world read would score this harness. The wait
+    keys on the navigation's own loaderId: a second load of one page looks loaded by
+    URL before it has even committed.
+    """
+    nav = s.cmd("Page.navigate", {"url": url}).get("result", {})
+    if nav.get("errorText"):
+        raise NoResult(f"{url}: {nav['errorText']}")
+    deadline = time.time() + 45
+    while True:
+        frame = s.cmd("Page.getFrameTree", {}).get("result", {}).get("frameTree", {}).get("frame", {})
+        if frame.get("loaderId") == nav.get("loaderId") and s.eval("document.readyState") != "loading":
+            break
+        if time.time() > deadline:
+            raise NoResult(f"{url} did not load within 45s")
+        time.sleep(1)
+    if not isolated:
+        return None
+    world = s.cmd("Page.createIsolatedWorld", {"frameId": frame["id"], "worldName": "detect"})
+    return world["result"]["executionContextId"]
+
+
+def poll(s: Session, js: str, timeout: int, context: int | None = None):
+    """Evaluate js every 2s until it returns something other than null.
+
+    A page that wants an account or refuses automation never answers; NoResult then
+    carries the title it showed instead, which is the value worth recording.
+    """
+    deadline = time.time() + timeout
+    while True:
+        try:
+            value = s.eval(js, context=context)
+        except websocket.WebSocketTimeoutException:
+            value = None  # renderer busy under the page's own probes
+        if value is not None:
+            return value
+        if time.time() > deadline:
+            raise NoResult(f"no result in {timeout}s; the page showed {s.eval('document.title')!r}")
+        time.sleep(2)
+
+
+def runtime_off_and_on(s: Session, load) -> dict:
+    """load(s) with Runtime off, then again with it on, the state every driver leaves."""
+    runs = {"runtimeOff": load(s)}
+    s.cmd("Runtime.enable", {})
+    try:
+        runs["runtimeOn"] = load(s)
+    finally:
+        s.cmd("Runtime.disable", {})
+    return runs
+
+
+def behind_daemon(s: Session) -> bool:
+    """daemon-gate.py attaches through `cuttle serve` instead of launching Chrome, and
+    the daemon's humanizer already rewrites every Input command a driver sends."""
+    return not isinstance(s.proc, subprocess.Popen)
+
+
+def human_path(x0: float, y0: float, x1: float, y1: float):
+    """The cursor samples the humanizer emits for one move, as (x, y, delay_s).
+
+    planMouseMove in packages/cuttle/internal/serve/humanize.go, minus its tremor
+    and overshoot: Fitts-timed, eased along a cubic Bezier with randomized control
+    points, at fractional coordinates and log-normal gaps, ending on the target.
+    """
+    dx, dy = x1 - x0, y1 - y0
+    dist = math.hypot(dx, dy)
+    if dist < 1:
+        yield x1, y1, 0.008
+        return
+    mt = min(max((0.075 + 0.105 * math.log2(dist / 18 + 1)) * random.lognormvariate(0, 0.22), 0.04), 2.0)
+    steps = min(max(round(mt * 1000 / 12), 12), 120)
+    nx, ny = -dy / dist, dx / dist
+    (t1, o1), (t2, o2) = [(random.uniform(lo, lo + 0.2), random.gauss(0, 0.09 * dist)) for lo in (0.2, 0.6)]
+    c1x, c1y = x0 + dx * t1 + nx * o1, y0 + dy * t1 + ny * o1
+    c2x, c2y = x0 + dx * t2 + nx * o2, y0 + dy * t2 + ny * o2
+    skew = random.uniform(0.85, 1.15)
+    for i in range(1, steps + 1):
+        pe = (i / steps) ** skew
+        e = pe * pe * (3 - 2 * pe)
+        u = 1 - e
+        yield (u ** 3 * x0 + 3 * u * u * e * c1x + 3 * u * e * e * c2x + e ** 3 * x1,
+               u ** 3 * y0 + 3 * u * u * e * c1y + 3 * u * e * e * c2y + e ** 3 * y1,
+               mt / steps * random.lognormvariate(0, 0.28))
+
+
+def click(s: Session, start: tuple[float, float], to: tuple[float, float]) -> tuple[float, float]:
+    """Move from start to to and left-click there, as production input reaches Chrome.
+
+    Through the daemon this sends Playwright's own move-down-up (crInput.ts) and the
+    humanizer supplies the path, dwell and hold. A browser this harness launched has
+    no humanizer, so it gets the humanizer's output instead: its path, then the
+    driver's press and release at the target.
+    """
+    x, y = to
+    daemon = behind_daemon(s)
+    if daemon:
+        s.cmd("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y, "button": "none",
+                                           "buttons": 0, "modifiers": 0, "force": 0})
+    else:
+        for px, py, dt in human_path(*start, x, y):
+            time.sleep(dt)
+            s.cmd("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": px, "y": py})
+        time.sleep(0.055 * random.lognormvariate(0, 0.40))
+    press = {"x": x, "y": y, "button": "left", "clickCount": 1, "modifiers": 0}
+    s.cmd("Input.dispatchMouseEvent", {"type": "mousePressed", **press, "buttons": 1, "force": 0.5})
+    if not daemon:
+        time.sleep(0.080 * random.lognormvariate(0, 0.35))
+    s.cmd("Input.dispatchMouseEvent", {"type": "mouseReleased", **press, "buttons": 0})
+    return to
+
+
+_SHIFTED_DIGITS = ")!@#$%^&*("
+
+
+def key_of(ch: str) -> tuple[str, int, str, bool]:
+    """(code, virtual key, unshifted character, needs Shift) on a US layout."""
+    if ch.isalpha():
+        return "Key" + ch.upper(), ord(ch.upper()), ch.lower(), ch.isupper()
+    if ch.isdigit():
+        return "Digit" + ch, ord(ch), ch, False
+    if ch in _SHIFTED_DIGITS:
+        digit = str(_SHIFTED_DIGITS.index(ch))
+        return "Digit" + digit, ord(digit), digit, True
+    if ch == ".":
+        return "Period", 190, ".", False
+    raise ValueError(f"no US-layout key for {ch!r}")
+
+
+def type_text(s: Session, text: str) -> None:
+    """Type into the focused field as production does.
+
+    Through the daemon this is Playwright's fill, one Input.insertText the humanizer
+    turns into keystrokes. Otherwise it is those keystrokes (typeKey in
+    humanize.go): full key identity, Shift held for a shifted character, log-normal
+    gaps and holds - so the page's keypress listeners see a typist, not a paste.
+    """
+    if behind_daemon(s):
+        s.cmd("Input.insertText", {"text": text})
+        return
+    shift = {"key": "Shift", "code": "ShiftLeft", "windowsVirtualKeyCode": 16,
+             "nativeVirtualKeyCode": 16, "location": 1}
+    for ch in text:
+        code, vk, base, shifted = key_of(ch)
+        key = {"key": ch, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk,
+               "modifiers": 8 if shifted else 0}
+        time.sleep(0.085 * random.lognormvariate(0, 0.35))
+        if shifted:
+            s.cmd("Input.dispatchKeyEvent", {"type": "rawKeyDown", **shift, "modifiers": 8})
+        s.cmd("Input.dispatchKeyEvent", {"type": "keyDown", **key, "text": ch, "unmodifiedText": base})
+        time.sleep(0.024 * random.lognormvariate(0, 0.30))
+        s.cmd("Input.dispatchKeyEvent", {"type": "keyUp", **key})
+        if shifted:
+            s.cmd("Input.dispatchKeyEvent", {"type": "keyUp", **shift})
 
 
 def run_probes(s: Session) -> None:
@@ -569,76 +779,279 @@ def are_you_a_bot(s: Session) -> None:
            not bot if valid else None, "; ".join(bot) if valid else "unavailable")
 
 
-def cdp_mouse_leak(s: Session) -> None:
-    """hasCDPMouseLeak: real mice coalesce hardware samples, CDP-injected moves do not.
+# The page's own rules (collectAsyncInteractions in its device_info.min.js), applied
+# locally because the response carries only the verdict: a leak is any of the first
+# six mouse events with screenX === pageX and screenY === pageY, and a click within
+# 1px of the field's rounded centre is "exact centre". Returns the click targets.
+DABI_WATCH_JS = r"""(() => {
+  const form = document.getElementById('loginForm');
+  if (!form) return null;
+  const box = form.getBoundingClientRect();
+  if (box.top < 0 || box.bottom > innerHeight) form.scrollIntoView({block: 'center'});
+  const seen = window.__detect = {events: [], offsets: {},
+    window: {screenX, screenY, chromeHeight: outerHeight - innerHeight, scrollY}};
+  for (const t of ['click', 'mousedown', 'mouseup', 'mousemove'])
+    document.addEventListener(t, e => {
+      if (seen.events.length < 6) seen.events.push(e.screenX === e.pageX && e.screenY === e.pageY);
+    }, true);
+  const at = {};
+  for (const [name, sel] of [['email', '#email'], ['password', '#password'], ['submit', '[type=submit]']]) {
+    const el = form.querySelector(sel);
+    const centre = () => { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
+    at[name] = centre();
+    el.addEventListener('click', e => {
+      const [x, y] = centre();
+      seen.offsets[name] = Math.max(Math.abs(e.clientX - Math.round(x)), Math.abs(e.clientY - Math.round(y)));
+    }, true);
+  }
+  return at;
+})()"""
 
-    Dispatching the input over CDP is the whole point - that is how cuttle drives
-    a page, so this measures the thing we actually do rather than a hypothetical.
+
+def cdp_mouse_leak(s: Session) -> None:
+    """hasCDPMouseLeak, from dabi's interactions page.
+
+    The page scores nothing until its login form is submitted, so this fills it in
+    and submits it, with input shaped as production sends it (click, type_text):
+    integer CDP teleports would measure a path cuttle never ships.
     """
-    print(f"\n=== deviceandbrowserinfo / CDP mouse leak ===")
+    print("\n=== deviceandbrowserinfo / CDP mouse leak (login form) ===")
     try:
-        s.cmd("Page.navigate", {"url": "https://deviceandbrowserinfo.com/are_you_a_bot_interactions"})
-        time.sleep(8)
-        for i in range(24):
-            s.cmd("Input.dispatchMouseEvent", {"type": "mouseMoved",
-                                               "x": 120 + i * 11, "y": 200 + (i % 7) * 9,
-                                               "button": "none", "clickCount": 0})
-            time.sleep(0.05)
-        time.sleep(6)
-        txt = s.eval("document.body ? document.body.innerText : ''") or ""
-        start, end = txt.find("{"), txt.rfind("}")
-        d = _json_from_body(txt)
-    except Exception as e:
-        print(f"  UNAVAILABLE: {e}")
-        record("hasCDPMouseLeak", None, "unavailable")
+        ctx = open_page(s, DABI_INTERACTIONS_URL)
+        at = poll(s, DABI_WATCH_JS, 30, ctx)
+        cursor = (0.0, 0.0)  # where the humanizer's cursor starts
+        for field, text in zip(("email", "password"), DABI_LOGIN):
+            cursor = click(s, cursor, at[field])
+            type_text(s, text)
+        click(s, cursor, at["submit"])
+        d = json.loads(poll(s, "(document.getElementById('jsonResult') || {}).textContent || null", 45, ctx))
+        seen = s.eval("window.__detect", context=ctx) or {}
+    except NoResult as e:
+        unavailable("cdp_mouse_leak", "hasCDPMouseLeak", e)
         return
     det = d.get("details", d)
-    leak = det.get("hasCDPMouseLeak") if isinstance(det, dict) else None
-    print(f"  hasCDPMouseLeak {json.dumps(leak)}   isBot {json.dumps(d.get('isBot'))}")
-    if isinstance(det, dict):
-        for k in sorted(k for k in det if "mouse" in k.lower() or "cdp" in k.lower()):
-            print(f"    {k}: {json.dumps(det[k])}")
-        if leak is None:
-            # The field was not where we looked. Print the keys we did get rather
-            # than reporting a value we never measured.
-            print(f"    (no hasCDPMouseLeak key; page returned: "
-                  f"{', '.join(sorted(det)[:24])})")
-    if leak is None:
-        record("hasCDPMouseLeak", None, "not reported - the page returned no value")
-    else:
-        record("hasCDPMouseLeak", leak is not True,
-               "CDP-injected mouse moves are distinguishable" if leak else "")
+    leak = det.get("hasCDPMouseLeak")
+    flagged = sorted(k for k, v in det.items() if v is True)
+    local = {"leak": any(seen.get("events", [])), "clickOffsetPx": seen.get("offsets", {}),
+             "window": seen.get("window")}
+    path = "daemon humanizer" if behind_daemon(s) else "humanizer-shaped, sent by this harness"
+    print(f"  input: {path}")
+    print(f"  hasCDPMouseLeak {json.dumps(leak)}   isBot {json.dumps(d.get('isBot'))}   "
+          f"flagged [{', '.join(flagged)}]")
+    print(f"  page rules applied locally: {json.dumps(local, sort_keys=True)}")
+    METRICS["cdp_mouse_leak"] = {"hasCDPMouseLeak": leak, "isBot": d.get("isBot"),
+                                 "flagged": flagged, "local": local, "input": path}
+    # The rule fires whenever the screen offset equals the scroll offset, so a
+    # window with no browser chrome at the screen origin leaks with real input too.
+    record("hasCDPMouseLeak", None if leak is None else leak is not True,
+           f"window {json.dumps(local['window'], sort_keys=True)}" if leak else "")
+    exact = sorted(f for f, px in local["clickOffsetPx"].items() if px <= 1)
+    record("click offset from the field centre", None,
+           f"exact centre: {', '.join(exact)}" if exact else json.dumps(local["clickOffsetPx"]))
+
+
+# Waits for #allTestsDone, which the page adds once its refine pass is over and
+# names as the signal automation should wait for. Signal cards whose weight reads
+# "+N pts" or "info (0 pts)" are the triggered ones, the latter recorded unscored.
+BOTSTOP_JS = r"""(() => {
+  const txt = (sel, root) => {
+    const e = (root || document).querySelector(sel);
+    return e ? e.textContent.trim() : null;
+  };
+  const pts = w => { const m = /(-?\d+) pts/.exec(w || ''); return m ? +m[1] : null; };
+  if ((document.getElementById('checker') || {dataset: {}}).dataset.state === 'error') return {error: txt('#status')};
+  if (!document.getElementById('allTestsDone')) return null;
+  return {
+    version: txt('.brand-version'),
+    verdict: txt('#verdictLabel'),
+    score: +txt('#verdictScore'),
+    triggered: [...document.querySelectorAll('#triggeredList li')].map(li => ({
+      id: txt('.flag-code', li), label: txt('.flag-label', li), level: txt('.flag-level', li),
+      points: pts(txt('.flag-weight', li))})),
+    signals: [...document.querySelectorAll('#categoriesRoot .sig-card')]
+      .filter(c => /^(\+|info \()/.test(txt('.sig-weight', c) || ''))
+      .map(c => ({name: txt('.sig-name', c), probe: txt('.sig-code', c),
+                  points: pts(txt('.sig-weight', c)), value: txt('.sig-val', c)})),
+  };
+})()"""
 
 
 def botstop(s: Session) -> None:
-    """An independent live verdict. No signal breakdown by design."""
-    print(f"\n=== botstop.io ===")
+    """A live production verdict, and since v12 the signals behind it.
+
+    The page now explains every signal in prose, so the words HUMAN and AUTOMATED
+    appear in its body whatever the verdict; only the verdict element is read. The
+    triggered signals are data: the author re-weights them between versions, which
+    is why the version tag is recorded with them.
+    """
+    print("\n=== botstop.io ===")
     try:
-        s.cmd("Page.navigate", {"url": "https://botstop.io/"})
-        time.sleep(15)
-        txt = (s.eval("document.body ? document.body.innerText : ''") or "").strip()
-    except Exception as e:
-        print(f"  UNAVAILABLE: {e}")
-        record("botstop", None, "unavailable")
+        d = scrub(poll(s, BOTSTOP_JS, 90, open_page(s, "https://botstop.io/")))
+    except NoResult as e:
+        unavailable("botstop", "botstop verdict", e)
         return
-    if not txt:
-        print("  UNAVAILABLE: empty body")
-        record("botstop", None, "empty")
+    if d.get("error"):
+        unavailable("botstop", "botstop verdict", NoResult(f"the page reported: {d['error']}"))
         return
-    head = " | ".join(l.strip() for l in txt.splitlines() if l.strip())[:400]
-    print(f"  {head}")
-    low = txt.lower()
-    verdict = "HUMAN" if "human" in low else ("AUTOMATED" if "automated" in low else "?")
-    score = None
-    for i, tok in enumerate(txt.split()):
-        if tok.strip() == "SCORE" and i + 1 < len(txt.split()):
-            try:
-                score = int(txt.split()[i + 1])
-            except ValueError:
-                pass
-    METRICS["botstop"] = {"verdict": verdict, "score": score}
-    bad = any(w in low for w in ("automated", "bot detected", "suspicious"))
-    record("botstop verdict", not bad, head[:120])
+    print(f"  {d['version']}  verdict {d['verdict']}  score {d['score']}")
+    for f in d["triggered"]:
+        print(f"    {f['points']:>4} pts  {f['id']}: {f['label']}")
+    for g in d["signals"]:
+        print(f"    {g['points']:>4} pts  {g['name']}: {g['value']}")
+    METRICS["botstop"] = d
+    verdict = d.get("verdict")
+    record("botstop verdict", verdict == "HUMAN" if verdict in ("HUMAN", "SUSPICIOUS", "AUTOMATED") else None,
+           f"{verdict} {d.get('score')}/100 ({d.get('version')})")
+    record("botstop triggered signals", None,
+           ", ".join(f"{f['id']} {f['points']}" for f in d["triggered"]) or "none")
+
+
+REBROWSER_JS = "(document.getElementById('detections-json') || {}).value || null"
+
+
+def rebrowser_load(s: Session) -> dict:
+    ctx = open_page(s, REBROWSER_URL)
+    poll(s, REBROWSER_JS, 30, ctx)
+    # The probes the page leaves for a driver to trip (its README): reach a
+    # main-world object, call a wrapped native from the main world so sourceUrlLeak
+    # reads our stack, and query from the isolated world, which must go unseen.
+    s.eval("window.dummyFn && window.dummyFn()")
+    s.eval("document.getElementById('detections-json') && null")
+    s.eval("document.getElementsByClassName('div').length", context=ctx)
+    time.sleep(12)  # storagePartitioning gives its cross-site frames up to 10s
+    return {d["type"]: d["rating"] for d in json.loads(poll(s, REBROWSER_JS, 10, ctx))}
+
+
+def rebrowser(s: Session) -> None:
+    """Driver-layer leaks, not persona plausibility: rating 1 is red, 0.5 yellow."""
+    print("\n=== rebrowser-bot-detector ===")
+    try:
+        runs = runtime_off_and_on(s, rebrowser_load)
+    except NoResult as e:
+        unavailable("rebrowser", "rebrowser", e)
+        return
+    METRICS["rebrowser"] = runs
+    for state, det in runs.items():
+        red = sorted(t for t, r in det.items() if r == 1)
+        yellow = sorted(t for t, r in det.items() if r == 0.5)
+        print(f"  {state}: {len(det)} detections, red [{', '.join(red)}], yellow [{', '.join(yellow)}]")
+        record(f"rebrowser: no red detection ({state})", not red, ", ".join(red))
+        if yellow:
+            record(f"rebrowser yellow ({state})", None, ", ".join(yellow))
+
+
+FPSCAN_JS = r"""(() => { const f = window.FINGERPRINT_SCAN;
+  return f && f.status === 'COLLECT_SUCCESSFUL'
+    ? {botScore: f.botScore, reasons: f.reasons || [], botSignals: (f.signals || {}).botSignals || {}} : null; })()"""
+
+
+def fingerprint_scan_load(s: Session) -> dict:
+    open_page(s, "https://fingerprint-scan.com/", isolated=False)
+    return poll(s, FPSCAN_JS, 60)  # a page global, so read in the main world
+
+
+def fingerprint_scan(s: Session) -> None:
+    """fingerprint-scan.com's public result object (window.FINGERPRINT_SCAN).
+
+    Its botSignals are automation artifacts (webdriver, CDP stack checks, launch
+    flags) and are asserted; botScore also weighs the exit network, so it is data.
+    """
+    print("\n=== fingerprint-scan.com ===")
+    try:
+        runs = scrub(runtime_off_and_on(s, fingerprint_scan_load))
+    except NoResult as e:
+        unavailable("fingerprint_scan", "fingerprint-scan", e)
+        return
+    METRICS["fingerprint_scan"] = runs
+    for state, d in runs.items():
+        hits = sorted(k for k, v in d["botSignals"].items()
+                      if v is True or (isinstance(v, dict) and v.get("detected") is True))
+        reasons = ", ".join(f"{r.get('category')} {r.get('level')} {r.get('score')}" for r in d["reasons"])
+        print(f"  {state}: botScore {d['botScore']} [{reasons}]  artifacts [{', '.join(hits)}]")
+        record(f"fingerprint-scan: no automation artifact ({state})", not hits, ", ".join(hits))
+        record(f"fingerprint-scan botScore ({state})", None, f"{d['botScore']} [{reasons}]")
+
+
+PIXELSCAN_JS = r"""(() => {
+  const t = e => e ? e.textContent.replace(/\s+/g, ' ').trim() : null;
+  const status = document.querySelector('.status-text');
+  if (!status || /scanning/i.test(status.textContent) || !/consistent/i.test(status.textContent)) return null;
+  return {status: t(status), checks: [...document.querySelectorAll('pxlscn-checker-card .checker-card')].map(c => ({
+    check: t(c.querySelector('.checker-card__label')),
+    failed: c.classList.contains('checker-card--failed'),
+    value: c.closest('pxlscn-location-masking') ? null : t(c.querySelector('.checker-card__value-wrapper'))}))};
+})()"""
+
+# window.__BROWSER_SCAN__ is the page's own state. Its hardware pass never marked
+# itself complete in a probe of the live page, so only browser and software gate.
+BROWSERSCAN_JS = r"""(() => {
+  const st = (window.__BROWSER_SCAN__ || {}).state || {};
+  const done = st.$scomplete || {};
+  const m = /authenticity:\s*(\d+)%/i.exec((document.getElementById('anchor_progress') || {}).textContent || '');
+  if (!m || !done.browser || !done.software) return null;
+  const failed = [];
+  for (const k of ['browserSummary', 'hardwareSummary', 'softwareSummary', 'experimental',
+                   'locationSummary', 'ipSummary'])
+    for (const [n, v] of Object.entries(st['$s' + k] || {}))
+      if (v === false) failed.push(k.replace('Summary', '') + '.' + n);
+  const hw = st.$shardware || {};
+  return {authenticity: +m[1], failed, incomplete: Object.keys(done).filter(k => !done[k]),
+          antidetectNamed: [hw.competitor, hw.webglCompetitor, hw.canvasCompetitor].filter(Boolean)};
+})()"""
+
+BROWSERSCAN_BOT_JS = r"""(() => {
+  const label = [...document.querySelectorAll('strong')].find(e => e.textContent.trim() === 'Test Results:');
+  return label && label.parentElement.textContent.replace('Test Results:', '').trim() || null; })()"""
+
+IPHEY_JS = r"""(() => {
+  const t = e => e ? e.textContent.replace(/\s+/g, ' ').trim() : null;
+  const hero = document.getElementById('hero-status');
+  const level = hero && /hero-status--(\w+)/.exec(hero.className);
+  if (!level || /load|pend|check|scan/.test(level[1]) || !t(hero)) return null;
+  const items = [...document.querySelectorAll('article[data-section] .detail-item')];
+  const mx = items.find(i => t(i.querySelector('.detail-label')) === 'MX Score');
+  return {verdict: t(hero), level: level[1], mxScore: mx ? +t(mx.querySelector('.detail-value')) : null,
+    flagged: items
+      .filter(i => { const d = i.querySelector('.detail-dot'); return d && !d.classList.contains('detail-dot--good'); })
+      .map(i => { const section = i.closest('article').dataset.section;
+        return {section, label: t(i.querySelector('.detail-label')),
+                level: (/detail-dot--(\w+)/.exec(i.querySelector('.detail-dot').className) || [])[1],
+                value: /network|location/.test(section) ? null : t(i.querySelector('.detail-value'))}; })};
+})()"""
+
+FINGERPRINT_PRO_JS = r"""(() => {
+  const v = n => { const e = document.querySelector(`[data-test-property-name="${n}"]`);
+    return e ? e.textContent.replace(/[^\x20-\x7e]/g, '').replace(/\s+/g, ' ').trim() : null; };
+  if (!v('suspect_score')) return null;
+  return Object.fromEntries(['bot', 'tampering', 'developer_tools', 'virtual_machine', 'incognito', 'privacy_settings',
+    'vpn', 'proxy', 'high_activity_device', 'rare_device', 'suspect_score'].map(n => [n, v(n)]));
+})()"""
+
+# Kept for continuity only (README step 7): pixelscan and BrowserScan carry paid
+# placements for the antidetect browsers they grade, IPHey scores against its own
+# vendor's database, and Fingerprint's playground deliberately runs a reduced,
+# older model. Their verdict, masking and tampering fields are data, never asserted.
+WEAK_DETECTORS = (
+    ("pixelscan", "https://pixelscan.net/fingerprint-check", PIXELSCAN_JS, True),
+    ("browserscan", "https://www.browserscan.net/", BROWSERSCAN_JS, False),
+    ("browserscan_bot", "https://www.browserscan.net/bot-detection", BROWSERSCAN_BOT_JS, True),
+    ("iphey", "https://iphey.com/", IPHEY_JS, True),
+    ("fingerprint_pro", "https://demo.fingerprint.com/playground", FINGERPRINT_PRO_JS, True),
+)
+
+
+def weak_detector(key: str, url: str, js: str, isolated: bool):
+    def section(s: Session) -> None:
+        print(f"\n=== {key} ===")
+        try:
+            d = scrub(poll(s, js, 60, open_page(s, url, isolated)))
+        except NoResult as e:
+            unavailable(key, key, e)
+            return
+        print(f"  {json.dumps(d, sort_keys=True)}")
+        METRICS[key] = d
+        record(key, None, json.dumps(d, sort_keys=True)[:160])
+    return section
 
 
 def tcp_os(s: Session) -> None:
@@ -836,6 +1249,10 @@ def main() -> int:
                          ("are_you_a_bot", are_you_a_bot),
                          ("CDP mouse leak", cdp_mouse_leak),
                          ("botstop", botstop),
+                         ("rebrowser", rebrowser),
+                         ("fingerprint-scan", fingerprint_scan),
+                         *((key, weak_detector(key, url, js, isolated))
+                           for key, url, js, isolated in WEAK_DETECTORS),
                          ("tcp/ip classify", tcp_os)):
             run_section(s, name, fn)
     finally:
