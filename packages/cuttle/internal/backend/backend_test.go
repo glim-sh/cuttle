@@ -155,7 +155,7 @@ func TestLocalStartFreshRun(t *testing.T) {
 			opts: StartOpts{Image: "img:1"},
 			wantTail: append([]string{
 				"docker", "run", "-d", "--init", "--name", "cuttle",
-				"-p", "127.0.0.1:9222:9222", "--shm-size=2g",
+				"-p", "127.0.0.1:9222:9222", "--shm-size=2g", "--sysctl=net.ipv4.ip_local_port_range=49152 65535",
 				"-p", "127.0.0.1:6080:6080", "-e", "CUTTLE_VNC=1",
 				"-v", "cuttle-cuttle-profile:/data", "-e", "CUTTLE_KEEP_PROFILE=1", "img:1",
 			}, persistServeTail...),
@@ -165,7 +165,7 @@ func TestLocalStartFreshRun(t *testing.T) {
 			opts: StartOpts{Image: "img:1", KeepProfile: keepProfileOn()},
 			wantTail: append([]string{
 				"docker", "run", "-d", "--init", "--name", "cuttle",
-				"-p", "127.0.0.1:9222:9222", "--shm-size=2g",
+				"-p", "127.0.0.1:9222:9222", "--shm-size=2g", "--sysctl=net.ipv4.ip_local_port_range=49152 65535",
 				"-p", "127.0.0.1:6080:6080", "-e", "CUTTLE_VNC=1",
 				"-v", "cuttle-cuttle-profile:/data", "-e", "CUTTLE_KEEP_PROFILE=1", "img:1",
 			}, persistServeTail...),
@@ -175,7 +175,7 @@ func TestLocalStartFreshRun(t *testing.T) {
 			opts: StartOpts{Image: "img:1", Ephemeral: true},
 			wantTail: []string{
 				"docker", "run", "-d", "--init", "--name", "cuttle",
-				"-p", "127.0.0.1:9222:9222", "--shm-size=2g",
+				"-p", "127.0.0.1:9222:9222", "--shm-size=2g", "--sysctl=net.ipv4.ip_local_port_range=49152 65535",
 				"-p", "127.0.0.1:6080:6080", "-e", "CUTTLE_VNC=1",
 				"img:1", "cuttle", "serve",
 			},
@@ -185,7 +185,7 @@ func TestLocalStartFreshRun(t *testing.T) {
 			opts: StartOpts{Image: "img:1", KeepProfile: new(bool)},
 			wantTail: []string{
 				"docker", "run", "-d", "--init", "--name", "cuttle",
-				"-p", "127.0.0.1:9222:9222", "--shm-size=2g",
+				"-p", "127.0.0.1:9222:9222", "--shm-size=2g", "--sysctl=net.ipv4.ip_local_port_range=49152 65535",
 				"-p", "127.0.0.1:6080:6080", "-e", "CUTTLE_VNC=1",
 				"img:1", "cuttle", "serve",
 			},
@@ -195,7 +195,7 @@ func TestLocalStartFreshRun(t *testing.T) {
 			opts: StartOpts{Image: "img:1", Proxy: "http://p:1"},
 			wantTail: append([]string{
 				"docker", "run", "-d", "--init", "--name", "cuttle",
-				"-p", "127.0.0.1:9222:9222", "--shm-size=2g",
+				"-p", "127.0.0.1:9222:9222", "--shm-size=2g", "--sysctl=net.ipv4.ip_local_port_range=49152 65535",
 				"-p", "127.0.0.1:6080:6080", "-e", "CUTTLE_VNC=1",
 				"-e", "CUTTLE_PROXY=http://p:1",
 				"-v", "cuttle-cuttle-profile:/data", "-e", "CUTTLE_KEEP_PROFILE=1", "img:1",
@@ -206,7 +206,7 @@ func TestLocalStartFreshRun(t *testing.T) {
 			opts: StartOpts{Image: "img:1", IdleTimeout: "30", Ephemeral: true},
 			wantTail: []string{
 				"docker", "run", "-d", "--init", "--name", "cuttle",
-				"-p", "127.0.0.1:9222:9222", "--shm-size=2g",
+				"-p", "127.0.0.1:9222:9222", "--shm-size=2g", "--sysctl=net.ipv4.ip_local_port_range=49152 65535",
 				"-p", "127.0.0.1:6080:6080", "-e", "CUTTLE_VNC=1",
 				"-e", "CUTTLE_IDLE_TIMEOUT=30",
 				"img:1", "cuttle", "serve",
@@ -219,7 +219,7 @@ func TestLocalStartFreshRun(t *testing.T) {
 			opts: StartOpts{Image: "img:1", Humanize: new(bool), Ephemeral: true},
 			wantTail: []string{
 				"docker", "run", "-d", "--init", "--name", "cuttle",
-				"-p", "127.0.0.1:9222:9222", "--shm-size=2g",
+				"-p", "127.0.0.1:9222:9222", "--shm-size=2g", "--sysctl=net.ipv4.ip_local_port_range=49152 65535",
 				"-p", "127.0.0.1:6080:6080", "-e", "CUTTLE_VNC=1",
 				"-e", "CUTTLE_HUMANIZE=0",
 				"img:1", "cuttle", "serve",
@@ -232,7 +232,7 @@ func TestLocalStartFreshRun(t *testing.T) {
 			opts: StartOpts{Image: "img:1", BlockThirdPartyCookies: true, Ephemeral: true},
 			wantTail: []string{
 				"docker", "run", "-d", "--init", "--name", "cuttle",
-				"-p", "127.0.0.1:9222:9222", "--shm-size=2g",
+				"-p", "127.0.0.1:9222:9222", "--shm-size=2g", "--sysctl=net.ipv4.ip_local_port_range=49152 65535",
 				"-p", "127.0.0.1:6080:6080", "-e", "CUTTLE_VNC=1",
 				"-e", "CUTTLE_BLOCK_THIRD_PARTY_COOKIES=1",
 				"img:1", "cuttle", "serve",
@@ -848,7 +848,7 @@ func TestSSHStartArgv(t *testing.T) {
 	want := []string{
 		"ssh", "-o", "ControlMaster=auto", "-o", "ControlPath=" + cp, "user@box.example",
 		"docker", "run", "-d", "--init", "--name", "cuttle",
-		"-p", "127.0.0.1:9222:9222", "--shm-size=2g",
+		"-p", "127.0.0.1:9222:9222", "--shm-size=2g", "'--sysctl=net.ipv4.ip_local_port_range=49152 65535'",
 		"-p", "127.0.0.1:6080:6080", "-e", "CUTTLE_VNC=1",
 		"img:1", "cuttle", "serve",
 	}

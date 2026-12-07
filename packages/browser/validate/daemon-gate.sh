@@ -55,6 +55,7 @@ for mode in $modes; do
   rm -f "$out/$persona-$mode.json"
   # golden.json and prefs.json only satisfy detect.py's import-time guards: the daemon launches Chrome, not detect.
   if ! docker run -d --name "$name" --platform "$platform" --shm-size=2g -e CUTTLE_VNC=$vnc \
+    --sysctl 'net.ipv4.ip_local_port_range=49152 65535' \
     -v "$repo/packages/browser/benches:$b/benches:ro" -v "$here:$b/validate:ro" \
     -v "$repo/packages/cuttle/internal/fingerprint/testdata/golden.json:/golden.json:ro" \
     -v "$repo/packages/cuttle/internal/serve/testdata/fresh-profile-prefs.json:/prefs.json:ro" \
