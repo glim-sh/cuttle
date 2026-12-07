@@ -349,9 +349,9 @@ series=("$PATCHES"/0*.patch)
 
 # An empty series is legitimate ONLY for the cache-warming build, which mounts an
 # empty /patches on purpose. Anywhere else it means the mount is missing, and
-# nullglob would quietly turn that into a binary with zero stealth patches -
-# which then packages, because Stage 7b is skipped for non-x64 targets and under
-# BROWSER_SKIP_SMOKE. Fail closed; make the warming build say so out loud.
+# nullglob would quietly turn that into hours of building a binary with zero
+# stealth patches, then a success reported as a cache-warming build. Fail closed;
+# make the warming build say so out loud.
 if [[ ${#series[@]} -eq 0 && "${BROWSER_ALLOW_EMPTY_PATCHES:-0}" != "1" ]]; then
   echo "[browser-build] FATAL: no patches found at $PATCHES - refusing to build" >&2
   echo "[browser-build] an unpatched binary. Set BROWSER_ALLOW_EMPTY_PATCHES=1" >&2

@@ -120,9 +120,10 @@ const (
 )
 
 // run wires a fake browser + the real proxy + a client, sends the driver's
-// frames (press then release at the fixed target (125,220) by default), and blocks until the browser
-// stops receiving frames for quietFor - so async post-release work (the toggle
-// poll and any re-click) has completed before the caller inspects the recording.
+// frames (press then release at the fixed target (125,220) by default), and
+// blocks until the browser stops receiving frames for quietFor - so async
+// post-release work (the toggle poll and any re-click) has completed before the
+// caller inspects the recording.
 func (h *clickHarness) run(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
