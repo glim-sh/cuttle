@@ -24,27 +24,46 @@ import (
 // centredBoxExpr ({left,top,width,height}) and hitFn its aimHitExpr ({i}) for the
 // candidate points pts. A nil response value makes query() fail open. call is the
 // 0-indexed occurrence. frames, when set, replaces the driver's default
-// press+release. The fake builds an isolated world unless noWorld is set.
+// press+release. The fake builds an isolated world unless noWorld is set; with
+// unmarked, the first world's id comes to name a context without its mark.
 type clickHarness struct {
-	probeFn func(call int) map[string]any
-	pollFn  func(call int) map[string]any
-	boxFn   func(call int) map[string]any
-	hitFn   func(call int, pts [][2]float64) map[string]any
-	frames  []string
-	noWorld bool
+	probeFn  func(call int) map[string]any
+	pollFn   func(call int) map[string]any
+	boxFn    func(call int) map[string]any
+	hitFn    func(call int, pts [][2]float64) map[string]any
+	frames   []string
+	noWorld  bool
+	unmarked bool
 
-	mu         sync.Mutex
-	mouse      []map[string]any
-	probeCalls int
-	pollCalls  int
-	boxCalls   int
-	hitCalls   int
-	mainAims   int // aim probes sent without a contextId, i.e. into the page's main world
+	mu           sync.Mutex
+	mouse        []map[string]any
+	probeCalls   int
+	pollCalls    int
+	boxCalls     int
+	hitCalls     int
+	mainAims     int // aim probes sent without a contextId, i.e. into the page's main world
+	worldBuilds  int
+	staleAnswers int // probes the unmarked world answered stale
+	unguarded    int // probes sent into a world without the mark check
 }
 
 // harnessWorld is the execution context the fake browser hands out for the
-// probes' isolated world.
+// probes' first isolated world; each rebuild gets the next id.
 const harnessWorld = 7.0
+
+// guardJS is what every probe sent into a world carries: the mark check's
+// answer when the context does not hold the mark.
+const guardJS = "?{stale:true}:"
+
+// isMarkPlant reports whether cmd is createWorld planting the world's mark: an
+// evaluate in the world that, unlike every probe, carries no mark check.
+func isMarkPlant(cmd map[string]any) bool {
+	params, _ := cmd["params"].(map[string]any)
+	expr, _ := params["expression"].(string)
+	_, isolated := params["contextId"]
+	return cmd["method"] == "Runtime.evaluate" && isolated &&
+		strings.HasPrefix(expr, "globalThis[") && !strings.Contains(expr, guardJS)
+}
 
 // targetBox is the harness's default element: its centre is the driver's target
 // (125,220), as Playwright's click() aims.
@@ -149,10 +168,21 @@ func (h *clickHarness) run(t *testing.T) {
 			case "Runtime.evaluate":
 				params, _ := m["params"].(map[string]any)
 				expr, _ := params["expression"].(string)
-				_, isolated := params["contextId"]
+				ctxID, isolated := params["contextId"]
+				guarded := strings.Contains(expr, guardJS)
+				plant := isMarkPlant(m)
 				var val map[string]any
 				h.mu.Lock()
+				if isolated && !guarded && !plant {
+					h.unguarded++
+				}
 				switch {
+				case plant:
+					h.mu.Unlock()
+				case h.unmarked && guarded && ctxID == harnessWorld: // no mark here: the check answers
+					h.staleAnswers++
+					h.mu.Unlock()
+					val = map[string]any{"stale": true}
 				case strings.Contains(expr, "tattr"): // probeExpr (settle gate)
 					call := h.probeCalls
 					h.probeCalls++
@@ -188,7 +218,10 @@ func (h *clickHarness) run(t *testing.T) {
 					result = map[string]any{"frameTree": map[string]any{"frame": map[string]any{"id": "F1"}}}
 				}
 			case "Page.createIsolatedWorld":
-				result = map[string]any{"executionContextId": harnessWorld}
+				h.mu.Lock()
+				result = map[string]any{"executionContextId": harnessWorld + float64(h.worldBuilds)}
+				h.worldBuilds++
+				h.mu.Unlock()
 			case "Input.dispatchMouseEvent":
 				if p, _ := m["params"].(map[string]any); p != nil {
 					h.mu.Lock()
@@ -531,6 +564,33 @@ func TestHumanizeAimNeedsIsolatedWorld(t *testing.T) {
 	h.mu.Unlock()
 	if main != 0 {
 		t.Fatalf("%d aim probes went to the page's main world, want none", main)
+	}
+}
+
+// TestHumanizeDropsWorldWithoutMark: the cached world's id comes to name a
+// context without the world's mark, as a page's main world can after a
+// cross-process navigation the humanizer never saw. Every probe there answers
+// stale instead of running, so the move aimed there goes to the driver's exact
+// point and the world is dropped; the press then aims in a rebuilt one.
+func TestHumanizeDropsWorldWithoutMark(t *testing.T) {
+	h := &clickHarness{unmarked: true, frames: []string{driverMove, driverPress, driverRelease}}
+	h.run(t)
+
+	px, py := h.pressAt(t)
+	assertOffCentre(t, px, py)
+	h.mu.Lock()
+	mouse := slices.Clone(h.mouse)
+	builds, stale, unguarded := h.worldBuilds, h.staleAnswers, h.unguarded
+	h.mu.Unlock()
+	if stale == 0 || unguarded != 0 {
+		t.Fatalf("%d probes answered stale and %d ran unchecked, want some and none", stale, unguarded)
+	}
+	if builds != 2 {
+		t.Fatalf("world built %d times, want 2: dropped on the stale answer, then rebuilt", builds)
+	}
+	pressAt := slices.IndexFunc(mouse, func(m map[string]any) bool { return m["type"] == "mousePressed" })
+	if !slices.ContainsFunc(mouse[:pressAt], func(m map[string]any) bool { return m["x"] == 125.0 && m["y"] == 220.0 }) {
+		t.Fatalf("the move never reached the driver's exact (125,220): %v", mouse[:pressAt])
 	}
 }
 

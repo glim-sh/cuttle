@@ -2,6 +2,7 @@ package serve
 
 import (
 	"context"
+	crand "crypto/rand"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -102,12 +103,13 @@ const (
 	// aim - so a slow page costs a click a quarter second, not the 2s a
 	// settle-gate probe may take.
 	aimTimeout = 250 * time.Millisecond
-	// worldTimeout bounds the two setup calls that build a session's isolated
-	// world. They are not the gate itself, and they are sequential
-	// (createIsolatedWorld needs getFrameTree's frameId), so at queryTimeout they
-	// could add 4s to the first click of a session - against awaitStable's promise
-	// that a click is never blocked, only delayed. Both are cheap browser-side
-	// lookups: a browser that misses this deadline was going to stall the probe too.
+	// worldTimeout bounds the three setup calls that build a session's isolated
+	// world and plant its mark, all together. They are not the gate itself, and
+	// they are sequential (createIsolatedWorld needs getFrameTree's frameId), so
+	// with queryTimeout on each they could add 6s to the first click of a
+	// session - against awaitStable's promise that a click is never blocked, only
+	// delayed. All three are cheap browser-side calls: a browser that misses this
+	// deadline was going to stall the probe too.
 	worldTimeout = 500 * time.Millisecond
 
 	// Settle gate: wait for the target under the click point to stop moving
@@ -183,6 +185,7 @@ const (
 	cdpText      = "text"
 	cdpValue     = "value"
 	cdpURL       = "url"
+	cdpExpr      = "expression"
 	targetPage   = "page"
 
 	cdpReturnByValue = "returnByValue"
@@ -479,7 +482,7 @@ type humanizer struct {
 	nextID   int64
 	pending  map[int64]struct{}
 	waiters  map[int64]chan []byte // ids whose response is awaited (queries) not just swallowed
-	worlds   map[string]int64      // session id -> isolated-world context for the probes
+	worlds   map[string]probeWorld // session id -> isolated world for the probes
 	inFlight atomic.Int64          // count of pending injected ids; a cheap steady-state gate
 }
 
@@ -496,7 +499,7 @@ func newHumanizer(ctx context.Context, enabled bool, secrets *secretStore, seed 
 		nextID:     humanizeIDBase,
 		pending:    map[int64]struct{}{},
 		waiters:    map[int64]chan []byte{},
-		worlds:     map[string]int64{},
+		worlds:     map[string]probeWorld{},
 	}
 }
 
@@ -1075,7 +1078,7 @@ func (h *humanizer) emitScroll(x, y, deltaX, deltaY float64, sid string, modifie
 // press lands; with no isolated world the press goes to the exact point.
 func (h *humanizer) aimAt(sid string, x, y float64) (float64, float64) {
 	world := h.isolatedWorld(sid)
-	if world == 0 {
+	if world.id == 0 {
 		h.haveAim = false
 		return x, y
 	}
@@ -1115,7 +1118,7 @@ func (h *humanizer) aimAt(sid string, x, y float64) (float64, float64) {
 // aimHit returns the index of the first point that still lands inside the
 // element centred on (cx,cy) and under the same interactive element as the
 // centre does, or -1. answered is false when the probe got no answer at all.
-func (h *humanizer) aimHit(sid string, world int64, cx, cy float64, pts [][2]float64) (int, bool) {
+func (h *humanizer) aimHit(sid string, world probeWorld, cx, cy float64, pts [][2]float64) (int, bool) {
 	res, ok, _ := h.evaluateIn(sid, aimHitExpr(cx, cy, pts), world, aimTimeout)
 	if !ok || res == nil {
 		return -1, false
@@ -1397,13 +1400,14 @@ func (h *humanizer) evaluate(sid, expr string, timeout time.Duration) (map[strin
 	return h.evaluateIn(sid, expr, h.isolatedWorld(sid), timeout)
 }
 
-// evaluateIn runs one probe in an EXPLICIT execution context. ctxID 0 is the
-// page's main world, which only a caller that can live with a page-authored
-// answer may ask for (see probe and aimAt, which cannot).
-func (h *humanizer) evaluateIn(sid, expr string, ctxID int64, timeout time.Duration) (map[string]any, bool, bool) {
-	params := map[string]any{"expression": expr, cdpReturnByValue: true}
-	if ctxID != 0 {
-		params["contextId"] = ctxID
+// evaluateIn runs one probe in an EXPLICIT world. The zero world is the page's
+// main world, which only a caller that can live with a page-authored answer may
+// ask for (see probe and aimAt, which cannot).
+func (h *humanizer) evaluateIn(sid, expr string, w probeWorld, timeout time.Duration) (map[string]any, bool, bool) {
+	params := map[string]any{cdpExpr: expr, cdpReturnByValue: true}
+	if w.id != 0 {
+		params[cdpExpr] = w.guard(expr)
+		params["contextId"] = w.id
 	}
 	data, sent := h.callWithin(sid, "Runtime.evaluate", params, timeout)
 	if !sent {
@@ -1421,27 +1425,26 @@ func (h *humanizer) evaluateIn(sid, expr string, ctxID int64, timeout time.Durat
 	if json.Unmarshal(data, &resp) != nil {
 		return nil, false, false
 	}
-	if len(resp.Error) > 0 {
-		// Only a probe that actually carried a contextId can have been rejected for
-		// a stale one; without it the error is a different class (detached target,
-		// dead session) and dropping the cache would just buy two more round-trips
-		// on the next probe.
-		if ctxID == 0 {
+	if len(resp.Error) == 0 {
+		var val map[string]any
+		if len(resp.Result.Result.Value) == 0 || json.Unmarshal(resp.Result.Result.Value, &val) != nil {
 			return nil, false, false
 		}
-		h.mu.Lock()
-		delete(h.worlds, sid)
-		h.mu.Unlock()
-		return nil, false, true
+		if w.id == 0 || !asBool(val["stale"]) {
+			return val, true, false
+		}
 	}
-	if len(resp.Result.Result.Value) == 0 {
+	// Only a probe that actually carried a contextId can have been rejected for
+	// a stale one, or answered without the world's mark; without it the error is
+	// a different class (detached target, dead session) and dropping the cache
+	// would just buy two more round-trips on the next probe.
+	if w.id == 0 {
 		return nil, false, false
 	}
-	var val map[string]any
-	if json.Unmarshal(resp.Result.Result.Value, &val) != nil {
-		return nil, false, false
-	}
-	return val, true, false
+	h.mu.Lock()
+	delete(h.worlds, sid)
+	h.mu.Unlock()
+	return nil, false, true
 }
 
 // invalidateWorld drops a session's cached isolated world when its document is
@@ -1469,7 +1472,7 @@ func (h *humanizer) invalidateWorld(data []byte) {
 			return
 		}
 		h.mu.Lock()
-		if cur, cached := h.worlds[sid]; cached && cur == id {
+		if cur, cached := h.worlds[sid]; cached && cur.id == id {
 			delete(h.worlds, sid)
 		}
 		h.mu.Unlock()
@@ -1488,40 +1491,54 @@ func (h *humanizer) invalidateWorld(data []byte) {
 // would otherwise pay two failed round-trips on every one of the ~17 probes a
 // click fires. The cost of that choice is that such a session keeps probing the
 // main world for the rest of the connection, so the downgrade is logged.
-func (h *humanizer) isolatedWorld(sid string) int64 {
+func (h *humanizer) isolatedWorld(sid string) probeWorld {
 	return h.isolatedWorldWithin(sid, worldTimeout)
 }
 
-// isolatedWorldWithin is isolatedWorld under an explicit per-call deadline, for
-// a caller whose whole sequence is budgeted. The two setup calls are sequential,
-// so each gets half of what is left.
-func (h *humanizer) isolatedWorldWithin(sid string, timeout time.Duration) int64 {
+// isolatedWorldWithin is isolatedWorld under an explicit deadline, for a caller
+// whose whole sequence is budgeted. The setup calls share it.
+func (h *humanizer) isolatedWorldWithin(sid string, timeout time.Duration) probeWorld {
 	h.mu.Lock()
-	ctxID, cached := h.worlds[sid]
+	w, cached := h.worlds[sid]
 	h.mu.Unlock()
 	if cached {
-		return ctxID
+		return w
 	}
 
-	ctxID = h.createWorld(sid, timeout/2)
-	if ctxID == 0 {
+	w = h.createWorld(sid, timeout)
+	if w.id == 0 {
 		logWarn("humanize: no isolated world for session %q; probes fall back to the page's main world and clicks press the exact point", sid)
 	}
 	h.mu.Lock()
-	h.worlds[sid] = ctxID
+	h.worlds[sid] = w
 	h.mu.Unlock()
-	return ctxID
+	return w
 }
 
-// createWorld builds the isolated world for a session, returning 0 if any step
-// fails (no Page domain, a detached target, a dead connection).
-func (h *humanizer) createWorld(sid string, step time.Duration) int64 {
-	if step <= 0 {
-		step = worldTimeout
-	}
-	data, ok := h.callWithin(sid, "Page.getFrameTree", map[string]any{}, step)
+// probeWorld is a session's isolated world for the probes. CDP reuses context
+// ids across processes, so after a navigation the humanizer never saw, id can
+// name another context - even the new page's main world. createWorld plants a
+// random mark under a random key in the world, and guard checks it first.
+type probeWorld struct {
+	id        int64
+	key, mark string
+}
+
+// guard makes expr answer {stale:true} without running in any context that
+// does not hold the world's mark. A page never sees the mark, so whatever it
+// hooks, it cannot pass the check.
+func (w probeWorld) guard(expr string) string {
+	return fmt.Sprintf(`globalThis[%q]!==%q?{stale:true}:%s`, w.key, w.mark, expr)
+}
+
+// createWorld builds the isolated world for a session and plants its mark,
+// returning the zero world if any step fails (no Page domain, a detached
+// target, a dead connection). The steps run in sequence within timeout.
+func (h *humanizer) createWorld(sid string, timeout time.Duration) probeWorld {
+	deadline := time.Now().Add(timeout)
+	data, ok := h.callWithin(sid, "Page.getFrameTree", map[string]any{}, budgetFor(deadline, timeout))
 	if !ok {
-		return 0
+		return probeWorld{}
 	}
 	var tree struct {
 		Result struct {
@@ -1533,25 +1550,37 @@ func (h *humanizer) createWorld(sid string, step time.Duration) int64 {
 		} `json:"result"`
 	}
 	if json.Unmarshal(data, &tree) != nil || tree.Result.FrameTree.Frame.ID == "" {
-		return 0
+		return probeWorld{}
 	}
 
 	data, ok = h.callWithin(sid, "Page.createIsolatedWorld", map[string]any{
 		"frameId":   tree.Result.FrameTree.Frame.ID,
 		"worldName": isolatedWorldName,
-	}, step)
+	}, budgetFor(deadline, timeout))
 	if !ok {
-		return 0
+		return probeWorld{}
 	}
 	var world struct {
 		Result struct {
 			ExecutionContextID int64 `json:"executionContextId"`
 		} `json:"result"`
 	}
-	if json.Unmarshal(data, &world) != nil {
-		return 0
+	if json.Unmarshal(data, &world) != nil || world.Result.ExecutionContextID == 0 {
+		return probeWorld{}
 	}
-	return world.Result.ExecutionContextID
+
+	w := probeWorld{id: world.Result.ExecutionContextID, key: crand.Text(), mark: crand.Text()}
+	data, ok = h.callWithin(sid, "Runtime.evaluate", map[string]any{
+		cdpExpr:     fmt.Sprintf(`globalThis[%q]=%q`, w.key, w.mark),
+		"contextId": w.id,
+	}, budgetFor(deadline, timeout))
+	var planted struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if !ok || json.Unmarshal(data, &planted) != nil || len(planted.Error) > 0 {
+		return probeWorld{}
+	}
+	return w
 }
 
 // toggleAttrsJS is the ordered list of aria attributes a click flips, shared by
