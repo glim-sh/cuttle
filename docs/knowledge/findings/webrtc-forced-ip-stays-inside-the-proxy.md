@@ -7,7 +7,7 @@ status: stable
 generated: { by: codex/gpt-6, at: "2026-12-07T15:46:33Z" }
 sources:
   - id: patch
-    resource: /packages/browser/patches/0057-webrtc-fabricated-candidates.patch
+    resource: /packages/browser/patches/0057-webrtc-forced-loopback-ice.patch
     title: Patch 0057 - forced ICE gathering and local UDP send gate
   - id: turn
     resource: https://webrtc.googlesource.com/src/+/fb1c41a93d92d4188f068f437d80ef2c4b50c3a9/p2p/base/turn_port.cc
@@ -65,7 +65,7 @@ proxy rules, including a direct route when configured or bypassed. The
 separate `--fingerprint-webrtc-no-local-dns` switch also fails WebRTC's own
 lookups on a proxied seed using `disable_non_proxied_udp`.[^patch][^turn][^proxy][^pool]
 
-[^patch]: [Forced-mode ICE patch](../../../packages/browser/patches/0057-webrtc-fabricated-candidates.patch)
+[^patch]: [Forced-mode ICE patch](../../../packages/browser/patches/0057-webrtc-forced-loopback-ice.patch)
 [^posture]: [Recorded candidate types and listener counts](../../../packages/browser/benches/posture.json)
 [^pool]: [Seed launch and WebRTC flags](../../../packages/cuttle/internal/serve/pool.go)
 [^turn]: [WebRTC TURN port](https://webrtc.googlesource.com/src/+/fb1c41a93d92d4188f068f437d80ef2c4b50c3a9/p2p/base/turn_port.cc)

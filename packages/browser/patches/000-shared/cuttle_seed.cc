@@ -151,22 +151,27 @@ uint32_t HardwareConcurrency() {
 }
 
 double DeviceMemoryGB() {
-  auto* cl = base::CommandLine::ForCurrentProcess();
-  if (cl->HasSwitch(cuttle::switches::kFingerprintDeviceMemory)) {
-    // Only a value desktop Chrome can report: ApproximatedDeviceMemory rounds
-    // to a power of two and clamps to 2..32 GiB.
-    unsigned v = 0;
-    if (base::StringToUint(
-            cl->GetSwitchValueASCII(
-                cuttle::switches::kFingerprintDeviceMemory), &v) &&
-        v >= 2 && v <= 32 && (v & (v - 1)) == 0) {
-      return v;
+  // Memoized like Screen(): navigator.deviceMemory and both Device-Memory
+  // client hints on every request read it.
+  static const double kValue = []() -> double {
+    auto* cl = base::CommandLine::ForCurrentProcess();
+    if (cl->HasSwitch(cuttle::switches::kFingerprintDeviceMemory)) {
+      // Only a value desktop Chrome can report: ApproximatedDeviceMemory rounds
+      // to a power of two and clamps to 2..32 GiB.
+      unsigned v = 0;
+      if (base::StringToUint(
+              cl->GetSwitchValueASCII(
+                  cuttle::switches::kFingerprintDeviceMemory), &v) &&
+          v >= 2 && v <= 32 && (v & (v - 1)) == 0) {
+        return v;
+      }
     }
-  }
-  // Current desktops report 16 or 32 under that 2..32 GiB clamp, and the
-  // daemon's machine tables claim the same.
-  static constexpr double kChoices[] = {16.0, 32.0};
-  return Pick(kChoices, "devmem");
+    // Current desktops report 16 or 32 under that 2..32 GiB clamp, and the
+    // daemon's machine tables claim the same.
+    static constexpr double kChoices[] = {16.0, 32.0};
+    return Pick(kChoices, "devmem");
+  }();
+  return kValue;
 }
 
 ScreenSize Screen() {
@@ -248,56 +253,61 @@ uint32_t MenuBarHeight() {
 }
 
 NetworkQuality Network() {
-  // Raw estimator values: patch #51 hands rtt and downlink to Blink's
-  // RoundRtt()/RoundMbps(), so the page sees what stock Chrome reports (rtt a
-  // multiple of 50 up to 3000, downlink a multiple of 0.05 up to 10, both
-  // scaled per host).
-  auto* cl = base::CommandLine::ForCurrentProcess();
-  const auto& profile = NetworkProfileForName(
-      cl->GetSwitchValueASCII(cuttle::switches::kFingerprintNetworkProfile));
+  // Memoized like Screen(): patch #73 reads it for every request's client
+  // hints and patch #51 for every navigator.connection getter.
+  static const NetworkQuality kValue = []() -> NetworkQuality {
+    // Raw estimator values: patch #51 hands rtt and downlink to Blink's
+    // RoundRtt()/RoundMbps(), so the page sees what stock Chrome reports (rtt a
+    // multiple of 50 up to 3000, downlink a multiple of 0.05 up to 10, both
+    // scaled per host).
+    auto* cl = base::CommandLine::ForCurrentProcess();
+    const auto& profile = NetworkProfileForName(
+        cl->GetSwitchValueASCII(cuttle::switches::kFingerprintNetworkProfile));
 
-  NetworkQuality value = {
-      profile.connection_type,
-      nullptr,
-      profile.min_rtt_msec +
-          static_cast<uint32_t>(Hash("net.rtt") %
-                                (profile.rtt_span_msec + 1)),
-      static_cast<double>(
-          profile.min_downlink_tenths +
-          static_cast<uint32_t>(Hash("net.downlink") %
-                                (profile.downlink_span_tenths + 1))) /
-          10.0,
-  };
+    NetworkQuality value = {
+        profile.connection_type,
+        nullptr,
+        profile.min_rtt_msec +
+            static_cast<uint32_t>(Hash("net.rtt") %
+                                  (profile.rtt_span_msec + 1)),
+        static_cast<double>(
+            profile.min_downlink_tenths +
+            static_cast<uint32_t>(Hash("net.downlink") %
+                                  (profile.downlink_span_tenths + 1))) /
+            10.0,
+    };
 
-  std::string connection_type = base::ToLowerASCII(
-      cl->GetSwitchValueASCII(cuttle::switches::kFingerprintConnectionType));
-  if (const char* canonical = CanonicalConnectionType(connection_type))
-    value.connection_type = canonical;
+    std::string connection_type = base::ToLowerASCII(
+        cl->GetSwitchValueASCII(cuttle::switches::kFingerprintConnectionType));
+    if (const char* canonical = CanonicalConnectionType(connection_type))
+      value.connection_type = canonical;
 
-  unsigned rtt = 0;
-  if (base::StringToUint(
-          cl->GetSwitchValueASCII(cuttle::switches::kFingerprintRtt), &rtt) &&
-      rtt > 0 && rtt <= 5000) {
-    value.rtt_msec = rtt;
-  }
+    unsigned rtt = 0;
+    if (base::StringToUint(
+            cl->GetSwitchValueASCII(cuttle::switches::kFingerprintRtt), &rtt) &&
+        rtt > 0 && rtt <= 5000) {
+      value.rtt_msec = rtt;
+    }
 
-  // Chrome derives effectiveType from the same rtt estimate, so only an
-  // explicit --fingerprint-effective-type can make the two disagree.
-  value.effective_type = EffectiveTypeForRtt(value.rtt_msec);
-  std::string effective_type = base::ToLowerASCII(
-      cl->GetSwitchValueASCII(cuttle::switches::kFingerprintEffectiveType));
-  if (const char* canonical = CanonicalEffectiveType(effective_type))
-    value.effective_type = canonical;
+    // Chrome derives effectiveType from the same rtt estimate, so only an
+    // explicit --fingerprint-effective-type can make the two disagree.
+    value.effective_type = EffectiveTypeForRtt(value.rtt_msec);
+    std::string effective_type = base::ToLowerASCII(
+        cl->GetSwitchValueASCII(cuttle::switches::kFingerprintEffectiveType));
+    if (const char* canonical = CanonicalEffectiveType(effective_type))
+      value.effective_type = canonical;
 
-  double downlink = 0;
-  if (base::StringToDouble(
-          cl->GetSwitchValueASCII(cuttle::switches::kFingerprintDownlink),
-          &downlink) &&
-      downlink > 0 && downlink <= 10000) {
-    value.downlink_mbps = downlink;
-  }
+    double downlink = 0;
+    if (base::StringToDouble(
+            cl->GetSwitchValueASCII(cuttle::switches::kFingerprintDownlink),
+            &downlink) &&
+        downlink > 0 && downlink <= 10000) {
+      value.downlink_mbps = downlink;
+    }
 
-  return value;
+    return value;
+  }();
+  return kValue;
 }
 
 bool OptOutSwitchEnabled(std::string_view name) {

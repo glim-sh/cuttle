@@ -1,5 +1,5 @@
 # cuttle-stealth-chromium patch #60 - WebGPU never exposes a software adapter
-# or a Linux canvas format under a persona.
+# under a persona, nor a Linux canvas format under a desktop persona.
 #
 # Source: chromium 158.0.8127.107 (ungoogled-chromium applied)
 #   third_party/blink/renderer/modules/webgpu/gpu.cc
@@ -7,9 +7,10 @@
 # Patch #49 makes GPUAdapterInfo name the persona's GPU, but a CPU (SwiftShader)
 # adapter still says isFallbackAdapter and reports software limits. Under a
 # persona, requestAdapter resolves null instead, which real Chrome also does
-# when no usable GPU exists. getPreferredCanvasFormat reports bgra8unorm, as
-# real Chrome does on Windows and macOS; the Linux build's rgba8unorm is a tell
-# on its own, even with no adapter.
+# when no usable GPU exists. getPreferredCanvasFormat reports bgra8unorm under
+# the Windows and macOS personas, as real Chrome does there; the Linux build's
+# rgba8unorm is a tell on its own, even with no adapter. The Linux persona keeps
+# rgba8unorm, which real Linux Chrome reports.
 diff --git a/third_party/blink/renderer/modules/webgpu/gpu.cc b/third_party/blink/renderer/modules/webgpu/gpu.cc
 --- a/third_party/blink/renderer/modules/webgpu/gpu.cc
 +++ b/third_party/blink/renderer/modules/webgpu/gpu.cc
@@ -30,18 +31,14 @@ diff --git a/third_party/blink/renderer/modules/webgpu/gpu.cc b/third_party/blin
  #include "third_party/blink/public/common/thread_safe_browser_interface_broker_proxy.h"
  #include "third_party/blink/public/mojom/gpu/gpu.mojom-blink.h"
  #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-shared.h"
-@@ -50,6 +53,18 @@
+@@ -50,6 +53,14 @@
  
  namespace {
  
 +bool CuttleHasPersona() {
-+  const auto persona = cuttle::seed::GetPersona();
-+  if (persona == cuttle::seed::Persona::kLinux) {
-+    return false;
-+  }
 +  const base::CommandLine* cl = base::CommandLine::ForCurrentProcess();
 +  return cl->HasSwitch(cuttle::switches::kFingerprint) ||
-+         persona != cuttle::seed::Persona::kNone ||
++         cuttle::seed::GetPersona() != cuttle::seed::Persona::kNone ||
 +         cl->HasSwitch(cuttle::switches::kFingerprintGpuVendor) ||
 +         cl->HasSwitch(cuttle::switches::kFingerprintGpuRenderer);
 +}
@@ -49,7 +46,7 @@ diff --git a/third_party/blink/renderer/modules/webgpu/gpu.cc b/third_party/blin
  [[maybe_unused]] void AddConsoleWarning(ExecutionContext* execution_context,
                                          const char* message) {
    if (execution_context) {
-@@ -197,10 +212,20 @@
+@@ -197,10 +208,20 @@
        std::to_underlying(wgpu::RequestAdapterStatus::Error) + 1);
  
    switch (status) {
@@ -71,13 +68,14 @@ diff --git a/third_party/blink/renderer/modules/webgpu/gpu.cc b/third_party/blin
  
      // Note: requestAdapter never rejects, but we print a console warning if
      // there are error messages.
-@@ -397,6 +422,11 @@
+@@ -397,6 +418,12 @@
  }
  
  V8GPUTextureFormat GPU::getPreferredCanvasFormat() {
 +  // Both persona platforms prefer BGRA; only Linux and Android report RGBA.
 +  // The swap chain keeps the real format through GetPreferredCanvasFormat().
-+  if (CuttleHasPersona()) {
++  if (CuttleHasPersona() &&
++      cuttle::seed::GetPersona() != cuttle::seed::Persona::kLinux) {
 +    return FromDawnEnum(wgpu::TextureFormat::BGRA8Unorm);
 +  }
    return FromDawnEnum(GetPreferredCanvasFormat());

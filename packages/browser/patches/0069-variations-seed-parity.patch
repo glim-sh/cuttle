@@ -1,5 +1,14 @@
-# Use the desktop variations seed defaults in builds that do not fetch a seed.
+# cuttle stealth-chromium patch #69 - the desktop variations seed's feature
+# defaults in a build that fetches no seed.
+#
 # Source: chromium 158.0.8127.107 (ungoogled-chromium applied)
+#
+# Authored for cuttle. Real desktop Chrome receives a variations seed whose
+# deprecation studies switch Topics, Attribution Reporting and Fenced Frames
+# off; ungoogled-chromium fetches no seed, so those keep their compiled
+# defaults, which a page can feature-detect. This flips the defaults to what
+# the seed sets, in the browser features and in Blink's runtime defaults.
+#
 # Studies: TopicsDeprecation, AttributionReportingDeprecation, FencedFramesDeprecation.
 # Re-check their feature lists and Blink runtime defaults at every Chromium bump.
 diff --git a/services/network/public/cpp/features.cc b/services/network/public/cpp/features.cc

@@ -1,6 +1,13 @@
 # cuttle stealth-chromium patch #57 - loopback ICE and stream TURN in forced mode.
 #
 # Source: chromium 158.0.8127.107 (ungoogled-chromium applied)
+#   third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
+#   third_party/blink/renderer/platform/p2p/ipc_socket_factory.{h,cc}
+#   third_party/webrtc/p2p/base/port_allocator.h
+#   third_party/webrtc/p2p/client/basic_port_allocator.cc
+#
+# The third_party/webrtc paths are inside a nested git repo (a gitlink of
+# build/src); `git apply` run from build/src handles them.
 #
 # Derived from Clearcote's 100-webrtc-leak (BSD-3 notice below).
 # --fingerprint-webrtc-ip enables forced mode by presence. With ordinary host

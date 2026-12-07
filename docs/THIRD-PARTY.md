@@ -52,7 +52,7 @@ projects for the notices.
 
 ## Clearcote (BSD 3-Clause)
 
-Patch `0057-webrtc-fabricated-candidates` in `packages/browser/patches` is based
+Patch `0057-webrtc-forced-loopback-ice` in `packages/browser/patches` is based
 on Clearcote's `100-webrtc-leak` patch, so the binary built from the series
 carries code derived from it.
 

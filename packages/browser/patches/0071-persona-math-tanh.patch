@@ -17,6 +17,8 @@
 # vendor libm code is ported or copied. Both real libms answered all 9 probed
 # negation pairs with the exact negated result, so the table holds |x| and
 # tanh copies the sign, which also covers the negations we did not probe.
+# The host result is computed on every call, so a table hit takes as long as
+# a miss and a timing loop cannot pick out the probed inputs.
 #
 # Provenance: our own measurements of Google Chrome 158.0.8127.108 on
 # 2026-12-07, on Windows 11 x64 and on macOS 27.3 arm64, against our 156
@@ -51,7 +53,7 @@ diff --git a/v8/src/base/ieee754.h b/v8/src/base/ieee754.h
 diff --git a/v8/src/base/ieee754.cc b/v8/src/base/ieee754.cc
 --- a/v8/src/base/ieee754.cc
 +++ b/v8/src/base/ieee754.cc
-@@ -358,7 +358,51 @@
+@@ -358,7 +358,54 @@
  #undef SET_HIGH_WORD
  #undef SET_LOW_WORD
  
@@ -87,6 +89,9 @@ diff --git a/v8/src/base/ieee754.cc b/v8/src/base/ieee754.cc
 +void SetTanhPersona(TanhPersona persona) { g_tanh_persona = persona; }
 +
 +double tanh(double x) {
++  // Computed first on every path, so a table hit takes as long as a miss; the
++  // volatile store keeps the call from being dropped or sunk into the miss path.
++  volatile double host = std::tanh(x);
 +  if (g_tanh_persona != TanhPersona::kHost) {
 +    constexpr uint64_t kSignBit = uint64_t{1} << 63;
 +    const uint64_t bits = base::bit_cast<uint64_t>(x);
@@ -99,7 +104,7 @@ diff --git a/v8/src/base/ieee754.cc b/v8/src/base/ieee754.cc
 +      }
 +    }
 +  }
-+  return std::tanh(x);
++  return host;
 +}
  
  }  // namespace ieee754

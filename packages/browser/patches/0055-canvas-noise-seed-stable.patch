@@ -67,15 +67,18 @@ diff --git a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
  #include "third_party/blink/renderer/platform/graphics/accelerated_static_bitmap_image.h"
  #include "third_party/blink/renderer/platform/graphics/graphics_context.h"
  #include "third_party/blink/renderer/platform/graphics/image_observer.h"
-@@ -120,154 +124,130 @@
+@@ -120,154 +124,139 @@
                          ToSkiaRectConstraint(draw_options.clamping_mode));
  }
  
 -// set the component to maximum-delta if it is >= maximum, or add to existing color component (color + delta)
 -#define shuffleComponent(color, max, delta) ( (color) >= (max) ? ((max)-(delta)) : ((color)+(delta)) )
+-
+-#define writable_addr(T, p, stride, x, y) (T*)((const char *)p + y * stride + x * sizeof(T))
 +namespace {
  
--#define writable_addr(T, p, stride, x, y) (T*)((const char *)p + y * stride + x * sizeof(T))
+-void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkImageInfo& info) {
+-  auto w = info.width(), h = info.height();
 +// splitmix64 (Sebastiano Vigna, public domain): a fixed stream, so the noise
 +// is a pure function of its starting state.
 +uint64_t CuttleNextNoise(uint64_t& state) {
@@ -85,8 +88,9 @@ diff --git a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
 +  return z ^ (z >> 31);
 +}
  
--void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkImageInfo& info) {
--  auto w = info.width(), h = info.height();
+-  // skip tiny images; info.width()/height() can also be 0
+-  if ((w < 8) || (h < 8)) {
+-    return;
 +// The pixel as far as the noise may look at it: alpha always, colour only at
 +// alpha 255. A first accelerated readback unpremultiplies on the GPU and can
 +// round a translucent pixel's colour 1 apart from later CPU reads; it cannot
@@ -97,29 +101,9 @@ diff --git a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
 +  const uint8_t alpha = px[at + 3];
 +  if (alpha != UINT8_MAX) {
 +    return alpha;
-+  }
+   }
 +  return 0xFF000000u | uint32_t{px[at + red]} << 16 |
 +         uint32_t{px[at + 1]} << 8 | uint32_t{px[at + 2 - red]};
-+}
- 
--  // skip tiny images; info.width()/height() can also be 0
--  if ((w < 8) || (h < 8)) {
--    return;
-+// FNV-1a over the stable view, one word per pixel and in RGBA order whatever
-+// the layout, so the rounding above cannot re-key the noise.
-+uint64_t CuttleStableHash(base::span<const uint8_t> px,
-+                          size_t row_bytes,
-+                          size_t w,
-+                          size_t h,
-+                          size_t red) {
-+  uint64_t hash = 0xCBF29CE484222325ULL ^ (uint64_t{w} << 32 | h);
-+  for (size_t y = 0; y < h; ++y) {
-+    for (size_t x = 0; x < w; ++x) {
-+      hash ^= CuttleStablePixel(px, y * row_bytes + x * 4, red);
-+      hash *= 0x100000001B3ULL;
-+    }
-   }
-+  return hash;
 +}
  
 -  // generate the first random number here
@@ -131,6 +115,85 @@ diff --git a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
 -    pixels = 10;
 -  } else if (pixels < 2) {
 -    pixels = 2;
++// FNV-1a over the stable view, one word per pixel and in RGBA order whatever
++// the layout, so the rounding above cannot re-key the noise.
++uint64_t CuttleStableHash(base::span<const uint8_t> px,
++                          size_t row_bytes,
++                          size_t w,
++                          size_t h,
++                          size_t red) {
++  // FNV-1a over four interleaved lanes, so the multiplies do not form one
++  // serial chain across a full-screen canvas.
++  constexpr uint64_t kPrime = 0x100000001B3ULL;
++  const uint64_t basis = 0xCBF29CE484222325ULL ^ (uint64_t{w} << 32 | h);
++  uint64_t lanes[4] = {basis, basis ^ 1, basis ^ 2, basis ^ 3};
++  for (size_t y = 0; y < h; ++y) {
++    for (size_t x = 0; x < w; ++x) {
++      uint64_t& lane = lanes[x & 3];
++      lane ^= CuttleStablePixel(px, y * row_bytes + x * 4, red);
++      lane *= kPrime;
++    }
+   }
++  uint64_t hash = lanes[0];
++  for (size_t i = 1; i < 4; ++i) {
++    hash = (hash ^ lanes[i]) * kPrime;
++  }
++  return hash;
++}
+ 
+-  auto colorType = info.colorType();
+-  auto fRowBytes = info.minRowBytes(); // stride
+-
+-  DLOG(INFO) << "BRM: ShuffleSubchannelColorData() w=" << w << " h=" << h << " colorType=" << colorType << " fRowBytes=" << fRowBytes;
+-
+-  // second random number (for y/height)
+-  double shuffleY = base::RandDouble();
+-
+-  // calculate random coordinates using bisection
+-  auto currentW = w, currentH = h;
+-  for(;pixels >= 0; pixels--) {
+-    int x = currentW * shuffleX, y = currentH * shuffleY;
+-
+-    // calculate randomisation amounts for each RGB component
+-    uint8_t shuffleR = base::RandIntInclusive(0, 4);
+-    uint8_t shuffleG = (shuffleR + x) % 4;
+-    uint8_t shuffleB = (shuffleG + y) % 4;
+-
+-    // manipulate pixel data to slightly change the R, G, B components
+-    switch (colorType) {
+-      case kAlpha_8_SkColorType:
+-      {
+-         auto *pixel = writable_addr(uint8_t, addr, fRowBytes, x, y);
+-         auto r = SkColorGetR(*pixel), g = SkColorGetG(*pixel), b = SkColorGetB(*pixel), a = SkColorGetA(*pixel);
+-
+-         r = shuffleComponent(r, UINT8_MAX-1, shuffleR);
+-         g = shuffleComponent(g, UINT8_MAX-1, shuffleG);
+-         b = shuffleComponent(b, UINT8_MAX-1, shuffleB);
+-         // alpha is left unchanged
+-
+-         *pixel = SkColorSetARGB(a, r, g, b);
+-      }
+-      break;
+-      case kGray_8_SkColorType:
+-      {
+-         auto *pixel = writable_addr(uint8_t, addr, fRowBytes, x, y);
+-         *pixel = shuffleComponent(*pixel, UINT8_MAX-1, shuffleB);
+-      }
+-      break;
+-      case kRGB_565_SkColorType:
+-      {
+-         auto *pixel = writable_addr(uint16_t, addr, fRowBytes, x, y);
+-         unsigned    r = SkPacked16ToR32(*pixel);
+-         unsigned    g = SkPacked16ToG32(*pixel);
+-         unsigned    b = SkPacked16ToB32(*pixel);
+-
+-         r = shuffleComponent(r, 31, shuffleR);
+-         g = shuffleComponent(g, 63, shuffleG);
+-         b = shuffleComponent(b, 31, shuffleB);
+-
+-         unsigned r16 = (r & SK_R16_MASK) << SK_R16_SHIFT;
+-         unsigned g16 = (g & SK_G16_MASK) << SK_G16_SHIFT;
+-         unsigned b16 = (b & SK_B16_MASK) << SK_B16_SHIFT;
 +// Noise on a transparent or flat pixel is what a clearRect or solid-fill
 +// readback exposes, so only visible pixels on an edge qualify. Edges are
 +// judged on the stable view, so every read picks the same pixels.
@@ -140,7 +203,7 @@ diff --git a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
 +                         size_t red) {
 +  if (px[at + 3] == 0) {
 +    return false;
-   }
++  }
 +  const uint32_t self = CuttleStablePixel(px, at, red);
 +  const auto same = [&](size_t other) {
 +    return CuttleStablePixel(px, other, red) == self;
@@ -149,8 +212,23 @@ diff --git a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
 +           same(at + row_bytes));
 +}
  
--  auto colorType = info.colorType();
--  auto fRowBytes = info.minRowBytes(); // stride
+-         *pixel = r16 | g16 | b16;
+-      }
+-      break;
+-      case kARGB_4444_SkColorType:
+-      {
+-         auto *pixel = writable_addr(uint16_t, addr, fRowBytes, x, y);
+-         auto a = SkGetPackedA4444(*pixel), r = SkGetPackedR4444(*pixel), g = SkGetPackedG4444(*pixel), b = SkGetPackedB4444(*pixel);
+-
+-         r = shuffleComponent(r, 15, shuffleR);
+-         g = shuffleComponent(g, 15, shuffleG);
+-         b = shuffleComponent(b, 15, shuffleB);
+-         // alpha is left unchanged
+-
+-         unsigned a4 = (a & 0xF) << SK_A4444_SHIFT;
+-         unsigned r4 = (r & 0xF) << SK_R4444_SHIFT;
+-         unsigned g4 = (g & 0xF) << SK_G4444_SHIFT;
+-         unsigned b4 = (b & 0xF) << SK_B4444_SHIFT;
 +// Bromite's macro capped only from 254 up, so 252 or 253 plus a delta of up to
 +// 4 wrapped past 255 to near black. Move by the delta in whichever direction
 +// stays in range.
@@ -159,11 +237,33 @@ diff --git a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
 +                                                        : color + delta);
 +}
  
--  DLOG(INFO) << "BRM: ShuffleSubchannelColorData() w=" << w << " h=" << h << " colorType=" << colorType << " fRowBytes=" << fRowBytes;
+-         *pixel = r4 | b4 | g4 | a4;
+-      }
+-      break;
+-      case kRGBA_8888_SkColorType:
+-      {
+-         auto *pixel = writable_addr(uint32_t, addr, fRowBytes, x, y);
+-         auto a = SkGetPackedA32(*pixel), r = SkGetPackedR32(*pixel), g = SkGetPackedG32(*pixel), b = SkGetPackedB32(*pixel);
+-
+-         r = shuffleComponent(r, UINT8_MAX-1, shuffleR);
+-         g = shuffleComponent(g, UINT8_MAX-1, shuffleG);
+-         b = shuffleComponent(b, UINT8_MAX-1, shuffleB);
+-         // alpha is left unchanged
 +}  // namespace
  
--  // second random number (for y/height)
--  double shuffleY = base::RandDouble();
+-         *pixel = (a << SK_A32_SHIFT) | (r << SK_R32_SHIFT) |
+-                  (g << SK_G32_SHIFT) | (b << SK_B32_SHIFT);
+-      }
+-      break;
+-      case kBGRA_8888_SkColorType:
+-      {
+-         auto *pixel = writable_addr(uint32_t, addr, fRowBytes, x, y);
+-         auto a = SkGetPackedA32(*pixel), b = SkGetPackedR32(*pixel), g = SkGetPackedG32(*pixel), r = SkGetPackedB32(*pixel);
+-
+-         r = shuffleComponent(r, UINT8_MAX-1, shuffleR);
+-         g = shuffleComponent(g, UINT8_MAX-1, shuffleG);
+-         b = shuffleComponent(b, UINT8_MAX-1, shuffleB);
+-         // alpha is left unchanged
 +// cuttle-stealth #55: keyed on the seed and the pixels read, not re-rolled per
 +// call, so an unchanged canvas reads back identically while each seed differs.
 +void StaticBitmapImage::ShuffleSubchannelColorData(const void* addr,
@@ -185,15 +285,8 @@ diff --git a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
 +  const size_t red = color_type == kRGBA_8888_SkColorType ? 0 : 2;
 +  const size_t blue = 2 - red;
  
--  // calculate random coordinates using bisection
--  auto currentW = w, currentH = h;
--  for(;pixels >= 0; pixels--) {
--    int x = currentW * shuffleX, y = currentH * shuffleY;
--
--    // calculate randomisation amounts for each RGB component
--    uint8_t shuffleR = base::RandIntInclusive(0, 4);
--    uint8_t shuffleG = (shuffleR + x) % 4;
--    uint8_t shuffleB = (shuffleG + y) % 4;
+-         *pixel = (a << SK_BGRA_A32_SHIFT) | (r << SK_BGRA_R32_SHIFT) |
+-                  (g << SK_BGRA_G32_SHIFT) | (b << SK_BGRA_B32_SHIFT);
 +  const size_t row_bytes = info.minRowBytes();
 +  // SAFETY: every caller passes a buffer laid out as `info` with minRowBytes.
 +  const base::span<uint8_t> px = UNSAFE_BUFFERS(
@@ -203,20 +296,7 @@ diff --git a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
 +  uint64_t state =
 +      kSeedKey ^ CuttleStableHash(px, row_bytes, static_cast<size_t>(w),
 +                                  static_cast<size_t>(h), red);
- 
--    // manipulate pixel data to slightly change the R, G, B components
--    switch (colorType) {
--      case kAlpha_8_SkColorType:
--      {
--         auto *pixel = writable_addr(uint8_t, addr, fRowBytes, x, y);
--         auto r = SkColorGetR(*pixel), g = SkColorGetG(*pixel), b = SkColorGetB(*pixel), a = SkColorGetA(*pixel);
--
--         r = shuffleComponent(r, UINT8_MAX-1, shuffleR);
--         g = shuffleComponent(g, UINT8_MAX-1, shuffleG);
--         b = shuffleComponent(b, UINT8_MAX-1, shuffleB);
--         // alpha is left unchanged
--
--         *pixel = SkColorSetARGB(a, r, g, b);
++
 +  // Bromite's pixel count and deltas; positions are drawn uniformly instead of
 +  // by bisection so an ineligible pick can be redrawn, at a bounded cost.
 +  constexpr int kDrawsPerPixel = 32;
@@ -237,81 +317,11 @@ diff --git a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
 +      px[at + 1] = CuttleShuffleComponent(px[at + 1], delta_g);
 +      px[at + blue] = CuttleShuffleComponent(px[at + blue], delta_b);
        break;
--      case kGray_8_SkColorType:
--      {
--         auto *pixel = writable_addr(uint8_t, addr, fRowBytes, x, y);
--         *pixel = shuffleComponent(*pixel, UINT8_MAX-1, shuffleB);
--      }
--      break;
--      case kRGB_565_SkColorType:
--      {
--         auto *pixel = writable_addr(uint16_t, addr, fRowBytes, x, y);
--         unsigned    r = SkPacked16ToR32(*pixel);
--         unsigned    g = SkPacked16ToG32(*pixel);
--         unsigned    b = SkPacked16ToB32(*pixel);
--
--         r = shuffleComponent(r, 31, shuffleR);
--         g = shuffleComponent(g, 63, shuffleG);
--         b = shuffleComponent(b, 31, shuffleB);
--
--         unsigned r16 = (r & SK_R16_MASK) << SK_R16_SHIFT;
--         unsigned g16 = (g & SK_G16_MASK) << SK_G16_SHIFT;
--         unsigned b16 = (b & SK_B16_MASK) << SK_B16_SHIFT;
--
--         *pixel = r16 | g16 | b16;
--      }
--      break;
--      case kARGB_4444_SkColorType:
--      {
--         auto *pixel = writable_addr(uint16_t, addr, fRowBytes, x, y);
--         auto a = SkGetPackedA4444(*pixel), r = SkGetPackedR4444(*pixel), g = SkGetPackedG4444(*pixel), b = SkGetPackedB4444(*pixel);
--
--         r = shuffleComponent(r, 15, shuffleR);
--         g = shuffleComponent(g, 15, shuffleG);
--         b = shuffleComponent(b, 15, shuffleB);
--         // alpha is left unchanged
--
--         unsigned a4 = (a & 0xF) << SK_A4444_SHIFT;
--         unsigned r4 = (r & 0xF) << SK_R4444_SHIFT;
--         unsigned g4 = (g & 0xF) << SK_G4444_SHIFT;
--         unsigned b4 = (b & 0xF) << SK_B4444_SHIFT;
--
--         *pixel = r4 | b4 | g4 | a4;
--      }
--      break;
--      case kRGBA_8888_SkColorType:
--      {
--         auto *pixel = writable_addr(uint32_t, addr, fRowBytes, x, y);
--         auto a = SkGetPackedA32(*pixel), r = SkGetPackedR32(*pixel), g = SkGetPackedG32(*pixel), b = SkGetPackedB32(*pixel);
--
--         r = shuffleComponent(r, UINT8_MAX-1, shuffleR);
--         g = shuffleComponent(g, UINT8_MAX-1, shuffleG);
--         b = shuffleComponent(b, UINT8_MAX-1, shuffleB);
--         // alpha is left unchanged
--
--         *pixel = (a << SK_A32_SHIFT) | (r << SK_R32_SHIFT) |
--                  (g << SK_G32_SHIFT) | (b << SK_B32_SHIFT);
--      }
--      break;
--      case kBGRA_8888_SkColorType:
--      {
--         auto *pixel = writable_addr(uint32_t, addr, fRowBytes, x, y);
--         auto a = SkGetPackedA32(*pixel), b = SkGetPackedR32(*pixel), g = SkGetPackedG32(*pixel), r = SkGetPackedB32(*pixel);
--
--         r = shuffleComponent(r, UINT8_MAX-1, shuffleR);
--         g = shuffleComponent(g, UINT8_MAX-1, shuffleG);
--         b = shuffleComponent(b, UINT8_MAX-1, shuffleB);
--         // alpha is left unchanged
--
--         *pixel = (a << SK_BGRA_A32_SHIFT) | (r << SK_BGRA_R32_SHIFT) |
--                  (g << SK_BGRA_G32_SHIFT) | (b << SK_BGRA_B32_SHIFT);
--      }
--      break;
 -      default:
 -         // the remaining formats are not expected to be used in Chromium
 -         LOG(WARNING) << "BRM: ShuffleSubchannelColorData(): Ignoring pixel format";
 -         return;
-     }
+-    }
 -
 -    // keep bisecting or reset current width/height as needed
 -    if (x == 0) {
@@ -323,7 +333,7 @@ diff --git a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
 -       currentH = h;
 -    } else {
 -       currentH = y;
--    }
+     }
    }
  }
  
@@ -354,7 +364,14 @@ diff --git a/third_party/blink/renderer/platform/image-encoders/image_encoder.h 
 diff --git a/third_party/blink/renderer/platform/image-encoders/image_encoder.cc b/third_party/blink/renderer/platform/image-encoders/image_encoder.cc
 --- a/third_party/blink/renderer/platform/image-encoders/image_encoder.cc
 +++ b/third_party/blink/renderer/platform/image-encoders/image_encoder.cc
-@@ -19,6 +19,39 @@
+@@ -13,12 +13,48 @@
+ #include <stdio.h>  // Needed by jpeglib.h
+ 
+ #include "jpeglib.h"  // for JPEG_MAX_DIMENSION
++#include "third_party/blink/common/cuttle_seed.h"
+ #include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ #include "third_party/libwebp/src/src/webp/encode.h"  // for WEBP_MAX_DIMENSION
  
  namespace blink {
  
@@ -365,7 +382,9 @@ diff --git a/third_party/blink/renderer/platform/image-encoders/image_encoder.cc
 +// opaque), so toDataURL, toBlob and convertToBlob key the noise on the same
 +// bytes whatever layout each of them was handed.
 +bool CuttleNoisedCopy(const SkPixmap& src, SkBitmap& copy) {
-+  if (!RuntimeEnabledFeatures::FingerprintingCanvasImageDataNoiseEnabled()) {
++  static const bool kNoiseEnabled = cuttle::seed::NoiseEnabled();
++  if (!RuntimeEnabledFeatures::FingerprintingCanvasImageDataNoiseEnabled() ||
++      !kNoiseEnabled) {
 +    return false;
 +  }
 +  // Under 8x8 the noise is a no-op, so skip the copy.
@@ -394,7 +413,7 @@ diff --git a/third_party/blink/renderer/platform/image-encoders/image_encoder.cc
  bool ImageEncoder::Encode(Vector<unsigned char>* dst,
                            const SkPixmap& src,
                            const SkJpegEncoder::Options& options) {
-@@ -46,10 +79,9 @@
+@@ -46,10 +82,9 @@
                            const SkPixmap& src,
                            ImageEncodingMimeType mime_type,
                            double quality) {
@@ -408,7 +427,7 @@ diff --git a/third_party/blink/renderer/platform/image-encoders/image_encoder.cc
    switch (mime_type) {
      case kMimeTypeJpeg: {
        SkJpegEncoder::Options options;
-@@ -58,14 +90,14 @@
+@@ -58,14 +93,14 @@
        if (options.fQuality == 100) {
          options.fDownsample = SkJpegEncoder::Downsample::k444;
        }
@@ -426,7 +445,7 @@ diff --git a/third_party/blink/renderer/platform/image-encoders/image_encoder.cc
      }
    }
  }
-@@ -75,8 +107,14 @@
+@@ -75,8 +110,14 @@
      const SkPixmap& src,
      const SkJpegEncoder::Options& options) {
    std::unique_ptr<ImageEncoder> image_encoder(new ImageEncoder(dst));
@@ -442,7 +461,7 @@ diff --git a/third_party/blink/renderer/platform/image-encoders/image_encoder.cc
    if (!image_encoder->encoder_) {
      return nullptr;
    }
-@@ -89,9 +127,13 @@
+@@ -89,9 +130,13 @@
      const SkPixmap& src,
      SkPngRustEncoder::CompressionLevel compression_level) {
    std::unique_ptr<ImageEncoder> image_encoder(new ImageEncoder(dst));

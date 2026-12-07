@@ -1,7 +1,7 @@
-# clark-browser — Copyright 2026 Clark Labs Inc. — MIT
-# cuttle-stealth-chromium patch #51 — navigator.connection profile values.
+# clark-browser  -  Copyright 2026 Clark Labs Inc.  -  MIT
+# cuttle-stealth-chromium patch #51  -  navigator.connection profile values.
 #
-# Source: chromium 154.0.8037.57
+# Source: chromium 158.0.8127.107 (ungoogled-chromium applied)
 #   third_party/blink/renderer/modules/netinfo/network_information.cc
 #
 # Network Information is explicitly fingerprintable: rtt, downlink, and

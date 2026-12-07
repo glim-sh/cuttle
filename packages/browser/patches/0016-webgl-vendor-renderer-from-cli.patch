@@ -54,11 +54,10 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
  #include "base/feature_list.h"
  #include "base/memory/scoped_refptr.h"
  #include "base/metrics/histogram_functions.h"
-@@ -206,7 +211,145 @@
- unsigned WebGLRenderingContextBase::max_active_webgl_contexts_on_worker_ = 0;
+@@ -207,6 +212,147 @@
  
  namespace {
-+
+ 
 +struct CuttleGpuPoolEntry {
 +  const char* platform;
 +  const char* vendor;
@@ -108,18 +107,21 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
 +bool CuttleHasFingerprint() {
 +  auto* cl = base::CommandLine::ForCurrentProcess();
 +  return cl->HasSwitch(cuttle::switches::kFingerprint) ||
-+         cl->HasSwitch(cuttle::switches::kFingerprintPlatform) ||
++         cuttle::seed::GetPersona() != cuttle::seed::Persona::kNone ||
 +         cl->HasSwitch(cuttle::switches::kFingerprintGpuVendor) ||
 +         cl->HasSwitch(cuttle::switches::kFingerprintGpuRenderer);
 +}
 +
 +std::string CuttleFingerprintPlatform() {
-+  auto* cl = base::CommandLine::ForCurrentProcess();
-+  std::string platform =
-+      cl->GetSwitchValueASCII(cuttle::switches::kFingerprintPlatform);
-+  if (platform == "macos" || platform == "linux")
-+    return platform;
-+  return "windows";
++  switch (cuttle::seed::GetPersona()) {
++    case cuttle::seed::Persona::kMacOS:
++      return "macos";
++    case cuttle::seed::Persona::kLinux:
++      return "linux";
++    case cuttle::seed::Persona::kWindows:
++    case cuttle::seed::Persona::kNone:
++      return "windows";
++  }
 +}
 +
 +const CuttleGpuPoolEntry& CuttlePickGpu() {
@@ -131,7 +133,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
 +  }
 +  if (candidate_count == 0)
 +    return kCuttleGpuPool[0];
- 
++
 +  size_t pick =
 +      static_cast<size_t>(cuttle::seed::Hash("webgl-pool") % candidate_count);
 +  for (const auto& entry : kCuttleGpuPool) {
@@ -200,7 +202,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
  enum class WebGLANGLEImplementation {
    // These values are persisted to logs. Entries should not be renumbered and
    // numeric values should never be reused.
-@@ -3933,6 +4076,8 @@
+@@ -3933,6 +4079,8 @@
      return false;
    if (disabled_extensions_.Contains(String(tracker->ExtensionName())))
      return false;
@@ -209,7 +211,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
    return true;
  }
  
-@@ -4217,6 +4362,13 @@
+@@ -4217,6 +4365,13 @@
      case GL_SCISSOR_TEST:
        return GetBooleanParameter(script_state, pname);
      case GL_SHADING_LANGUAGE_VERSION:
@@ -223,7 +225,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
        return WebGLAny(
            script_state,
            StrCat({"WebGL GLSL ES 1.0 (",
-@@ -4279,6 +4431,10 @@
+@@ -4279,6 +4434,10 @@
      case GL_VENDOR:
        return WebGLAny(script_state, String("WebKit"));
      case GL_VERSION:
@@ -234,7 +236,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
        return WebGLAny(
            script_state,
            StrCat({"WebGL 1.0 (", String(ContextGL()->GetString(GL_VERSION)),
-@@ -4293,28 +4449,51 @@
+@@ -4293,28 +4452,51 @@
            GL_INVALID_ENUM, "getParameter",
            "invalid parameter name, OES_standard_derivatives not enabled");
        return ScriptValue::CreateNull(script_state->GetIsolate());
@@ -296,7 +298,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
      case GL_VERTEX_ARRAY_BINDING_OES:  // OES_vertex_array_object
        if (ExtensionEnabled(kOESVertexArrayObjectName) || IsWebGL2()) {
          if (!bound_vertex_array_object_->IsDefaultObject())
-@@ -4378,15 +4557,27 @@
+@@ -4378,15 +4560,27 @@
            "invalid parameter name, WEBGL_blend_func_extended not enabled");
        return ScriptValue::CreateNull(script_state->GetIsolate());
      case GL_MAX_COLOR_ATTACHMENTS_EXT:  // EXT_draw_buffers BEGIN
@@ -326,7 +328,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
        SynthesizeGLError(
            GL_INVALID_ENUM, "getParameter",
            "invalid parameter name, WEBGL_draw_buffers not enabled");
-@@ -4609,6 +4800,11 @@
+@@ -4609,6 +4803,11 @@
    GLint precision = 0;
    ContextGL()->GetShaderPrecisionFormat(shader_type, precision_type, range,
                                          &precision);
@@ -338,7 +340,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
    return MakeGarbageCollected<WebGLShaderPrecisionFormat>(range[0], range[1],
                                                            precision);
  }
-@@ -5456,6 +5652,32 @@
+@@ -5456,6 +5655,32 @@
        return;
      }
      ContextGL()->ReadPixels(x, y, width, height, format, type, data);
@@ -371,7 +373,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
    }
  }
  
-@@ -8042,6 +8264,9 @@
+@@ -8042,6 +8267,9 @@
    if (!isContextLost()) {
      ContextGL()->GetFloatv(pname, &value);
    }
@@ -381,7 +383,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
    return WebGLAny(script_state, value);
  }
  
-@@ -8064,6 +8289,9 @@
+@@ -8064,6 +8292,9 @@
          break;
      }
    }
@@ -391,7 +393,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
    return WebGLAny(script_state, value);
  }
  
-@@ -8082,6 +8310,9 @@
+@@ -8082,6 +8313,9 @@
    GLint value = 0;
    if (!isContextLost())
      ContextGL()->GetIntegerv(pname, &value);
@@ -401,7 +403,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
    return WebGLAny(script_state, static_cast<unsigned>(value));
  }
  
-@@ -8091,6 +8322,11 @@
+@@ -8091,6 +8325,11 @@
    std::array<GLfloat, 4> value = {0};
    if (!isContextLost())
      ContextGL()->GetFloatv(pname, value.data());
@@ -413,7 +415,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
    unsigned length = 0;
    switch (pname) {
      case GL_ALIASED_POINT_SIZE_RANGE:
-@@ -8115,6 +8351,11 @@
+@@ -8115,6 +8354,11 @@
    std::array<GLint, 4> value = {0};
    if (!isContextLost())
      ContextGL()->GetIntegerv(pname, value.data());

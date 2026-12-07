@@ -1,5 +1,5 @@
-# clark-browser — Copyright 2026 Clark Labs Inc. — MIT
-# cuttle-stealth-chromium patch #05 — navigator.language(s) from
+# clark-browser  -  Copyright 2026 Clark Labs Inc.  -  MIT
+# cuttle-stealth-chromium patch #05  -  navigator.language(s) from
 # --fingerprint-locale.
 #
 # Source: chromium 158.0.8127.107 (ungoogled-chromium applied)

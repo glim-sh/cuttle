@@ -25,7 +25,10 @@
 #   1. getErrorProperty (error name, message, stack): walks the chain with
 #      GetOwnPropertyDescriptor, returns data values, stops at proxies and page
 #      getters, and invokes only builtin getters (as upstream allowed), none
-#      while a side-effect check is active (as upstream 158 does).
+#      while a side-effect check is active (as upstream 158 does), and none
+#      that can reach page code: RegExp.prototype.flags, or the stack getter
+#      over a chain that is not inert (see 2), whatever name either sits
+#      under.
 #   2. Reading an unformatted error.stack formats it, which Gets and ToStrings
 #      name and message on the holder and reads and calls
 #      Error.prepareStackTrace - that was the second extra read. The
@@ -50,9 +53,11 @@
 #      a page setter on Array.prototype[0] once per Runtime session (0 with no
 #      debugger). It now defines the element with CreateDataProperty.
 #
-# Deliberately NOT changed: driver-initiated reads (Runtime.getProperties,
-# returnByValue, deep serialization, calling a native getter mirror) - the
-# driver asked, as it would in any Chrome. Custom formatters run page code by
+# Deliberately NOT changed: driver-initiated reads (returnByValue, deep
+# serialization, calling a native getter mirror) - the driver asked, as it
+# would in any Chrome. Runtime.getProperties shares the guarded property walk,
+# so for those two builtin getters it returns the accessor instead of its
+# value; only the driver sees that. Custom formatters run page code by
 # design and only DevTools turns them on. Builtin getters stay trusted, as
 # upstream has them; a page installing a builtin that re-enters JS (for example
 # Array.prototype.toString) as a getter is not covered.
@@ -97,7 +102,7 @@ diff --git a/v8/src/inspector/injected-script.cc b/v8/src/inspector/injected-scr
 diff --git a/v8/src/inspector/value-mirror.cc b/v8/src/inspector/value-mirror.cc
 --- a/v8/src/inspector/value-mirror.cc
 +++ b/v8/src/inspector/value-mirror.cc
-@@ -326,45 +326,176 @@
+@@ -326,43 +326,191 @@
    return function->ScriptId() == v8::UnboundScript::kNoScriptId;
  }
  
@@ -149,26 +154,34 @@ diff --git a/v8/src/inspector/value-mirror.cc b/v8/src/inspector/value-mirror.cc
 +      return OwnProperty::kData;
 +    }
 +    if (getter->IsFunction() && isBuiltinGetter(getter.As<v8::Function>())) {
++      *value = getter;
 +      return OwnProperty::kBuiltinAccessor;
 +    }
 +    return OwnProperty::kUnsafe;
-   }
--  if (!hasGet.FromJust()) {
--    return object->Get(context, name);
++  }
 +  v8::Local<v8::String> valueKey = toV8String(isolate, "value");
 +  if (!descriptorObject->HasOwnProperty(context, valueKey).FromMaybe(false) ||
 +      !descriptorObject->Get(context, valueKey).ToLocal(value)) {
 +    return OwnProperty::kUnsafe;
-   }
--  if (v8::debug::SideEffectCheckScope::IsActive(isolate)) {
--    return v8::MaybeLocal<v8::Value>();
++  }
 +  return OwnProperty::kData;
 +}
 +
-+v8::MaybeLocal<v8::Value> getErrorProperty(v8::Local<v8::Context> context,
-+                                           v8::Local<v8::Object> object,
-+                                           v8::Local<v8::String> name) {
++bool builtinGetterMayRunPageCode(v8::Local<v8::Context> context,
++                                 v8::Local<v8::Object> object,
++                                 v8::Local<v8::Function> getter,
++                                 std::optional<bool>* stackFormattingInert);
++
++// |stackFormattingInert| caches the receiver's isStackFormattingInert across
++// several reads of one object; null computes it afresh.
++v8::MaybeLocal<v8::Value> getErrorProperty(
++    v8::Local<v8::Context> context,
++    v8::Local<v8::Object> object,
++    v8::Local<v8::String> name,
++    std::optional<bool>* stackFormattingInert = nullptr) {
 +  v8::Isolate* isolate = v8::Isolate::GetCurrent();
++  std::optional<bool> inertForThisRead;
++  if (!stackFormattingInert) stackFormattingInert = &inertForThisRead;
 +  v8::TryCatch tryCatch(isolate);
 +  v8::MicrotasksScope microtasksScope(context,
 +                                      v8::MicrotasksScope::kDoNotRunMicrotasks);
@@ -182,7 +195,12 @@ diff --git a/v8/src/inspector/value-mirror.cc b/v8/src/inspector/value-mirror.cc
 +      case OwnProperty::kData:
 +        return value;
 +      case OwnProperty::kBuiltinAccessor:
-+        if (v8::debug::SideEffectCheckScope::IsActive(isolate)) {
++        // A page can install any builtin getter under any name, including the
++        // two that read its own properties (see builtinGetterMayRunPageCode).
++        if (v8::debug::SideEffectCheckScope::IsActive(isolate) ||
++            builtinGetterMayRunPageCode(context, object,
++                                        value.As<v8::Function>(),
++                                        stackFormattingInert)) {
 +          return v8::MaybeLocal<v8::Value>();
 +        }
 +        return object->Get(context, name);
@@ -190,17 +208,11 @@ diff --git a/v8/src/inspector/value-mirror.cc b/v8/src/inspector/value-mirror.cc
 +        return v8::MaybeLocal<v8::Value>();
 +    }
    }
--  v8::Local<v8::Value> getDescriptor;
--  if (!descriptorObject->Get(context, toV8String(isolate, "get"))
--           .ToLocal(&getDescriptor)) {
--    return v8::MaybeLocal<v8::Value>();
--  }
+-  if (!hasGet.FromJust()) {
+-    return object->Get(context, name);
 +  return v8::Undefined(isolate);
 +}
- 
--  if (!getDescriptor->IsFunction() ||
--      !isBuiltinGetter(getDescriptor.As<v8::Function>())) {
--    return v8::MaybeLocal<v8::Value>();
++
 +// V8 formats a stack with the %Error% of the stack holder's creation context
 +// and calls its prepareStackTrace. The API cannot reach that intrinsic, so the
 +// realm's global Error stands in only when it provably is %Error%: an unbound
@@ -215,6 +227,8 @@ diff --git a/v8/src/inspector/value-mirror.cc b/v8/src/inspector/value-mirror.cc
 +      !errorFunction->IsFunction()) {
 +    return false;
    }
+-  if (v8::debug::SideEffectCheckScope::IsActive(isolate)) {
+-    return v8::MaybeLocal<v8::Value>();
 +  v8::Local<v8::Function> function = errorFunction.As<v8::Function>();
 +  v8::Local<v8::Value> internalName = function->GetName();
 +  v8::Local<v8::Context> functionRealm;
@@ -224,7 +238,11 @@ diff --git a/v8/src/inspector/value-mirror.cc b/v8/src/inspector/value-mirror.cc
 +      !function->GetCreationContext(isolate).ToLocal(&functionRealm) ||
 +      functionRealm != realm) {
 +    return false;
-+  }
+   }
+-  v8::Local<v8::Value> getDescriptor;
+-  if (!descriptorObject->Get(context, toV8String(isolate, "get"))
+-           .ToLocal(&getDescriptor)) {
+-    return v8::MaybeLocal<v8::Value>();
 +  for (v8::Local<v8::Value> holder = errorFunction; holder->IsObject();
 +       holder = holder.As<v8::Object>()->GetPrototype()) {
 +    v8::Local<v8::Value> value;
@@ -233,11 +251,13 @@ diff --git a/v8/src/inspector/value-mirror.cc b/v8/src/inspector/value-mirror.cc
 +                           toV8String(isolate, "prepareStackTrace"), &value);
 +    if (kind == OwnProperty::kAbsent) continue;
 +    return kind == OwnProperty::kData && !value->IsObject();
-+  }
+   }
 +  return true;
 +}
  
--  return object->Get(context, name);
+-  if (!getDescriptor->IsFunction() ||
+-      !isBuiltinGetter(getDescriptor.As<v8::Function>())) {
+-    return v8::MaybeLocal<v8::Value>();
 +// Reading a stack that is not formatted yet formats it, and formatting runs
 +// Error.prototype.toString on the stack holder (Get plus ToString of name and
 +// message) and reads and calls Error.prepareStackTrace. The holder can be any
@@ -273,10 +293,11 @@ diff --git a/v8/src/inspector/value-mirror.cc b/v8/src/inspector/value-mirror.cc
 +    if (realm == checkedRealm) continue;
 +    if (!isRealmPrepareStackTraceInert(context, realm)) return false;
 +    checkedRealm = realm;
-+  }
+   }
 +  return true;
- }
++}
  
+-  return object->Get(context, name);
 +// Two builtin getters reach page-defined properties of their receiver: the
 +// Error stack getter, which a page can install under any name, formats as
 +// above, and RegExp.prototype.flags reads each flag through Get.
@@ -295,22 +316,49 @@ diff --git a/v8/src/inspector/value-mirror.cc b/v8/src/inspector/value-mirror.cc
 +    *stackFormattingInert = isStackFormattingInert(context, object);
 +  }
 +  return !stackFormattingInert->value();
-+}
-+
+ }
+ 
  // Build a description from an exception using the following pattern:
- //   * The first line is "<name || constructor name>: <message property>". We
- //     use the constructor name if the "name" property is "Error". Most custom
-@@ -394,7 +525,8 @@
+@@ -375,11 +523,13 @@
+                              v8::Local<v8::Object> object) {
+   v8::Isolate* isolate = v8::Isolate::GetCurrent();
+   v8::TryCatch tryCatch(isolate);
++  std::optional<bool> stackFormattingInert;
+ 
+   String16 name = toProtocolString(isolate, object->GetConstructorName());
+   {
+     v8::Local<v8::Value> nameValue;
+-    if (getErrorProperty(context, object, toV8String(isolate, "name"))
++    if (getErrorProperty(context, object, toV8String(isolate, "name"),
++                         &stackFormattingInert)
+             .ToLocal(&nameValue) &&
+         nameValue->IsString()) {
+       v8::Local<v8::String> nameString = nameValue.As<v8::String>();
+@@ -394,7 +544,12 @@
    std::optional<String16> stack;
    {
      v8::Local<v8::Value> stackValue;
 -    if (getErrorProperty(context, object, toV8String(isolate, "stack"))
-+    if (isStackFormattingInert(context, object) &&
-+        getErrorProperty(context, object, toV8String(isolate, "stack"))
++    if (!stackFormattingInert.has_value()) {
++      stackFormattingInert = isStackFormattingInert(context, object);
++    }
++    if (*stackFormattingInert &&
++        getErrorProperty(context, object, toV8String(isolate, "stack"),
++                         &stackFormattingInert)
              .ToLocal(&stackValue) &&
          stackValue->IsString()) {
        String16 stackString =
-@@ -1678,6 +1810,7 @@
+@@ -410,7 +565,8 @@
+   std::optional<String16> message;
+   {
+     v8::Local<v8::Value> messageValue;
+-    if (getErrorProperty(context, object, toV8String(isolate, "message"))
++    if (getErrorProperty(context, object, toV8String(isolate, "message"),
++                         &stackFormattingInert)
+             .ToLocal(&messageValue) &&
+         messageValue->IsString()) {
+       String16 msg = toProtocolStringWithTypeCheck(isolate, messageValue);
+@@ -1678,6 +1834,7 @@
  
    v8::MicrotasksScope microtasksScope(context,
                                        v8::MicrotasksScope::kDoNotRunMicrotasks);
@@ -318,7 +366,7 @@ diff --git a/v8/src/inspector/value-mirror.cc b/v8/src/inspector/value-mirror.cc
    V8InternalValueType internalType = v8InternalValueTypeFrom(context, object);
    if (internalType == V8InternalValueType::kScope) {
      v8::Local<v8::Value> value;
-@@ -1780,7 +1913,9 @@
+@@ -1780,7 +1937,9 @@
            if (name != "__proto__" && !getterFunction.IsEmpty() &&
                isBuiltinGetter(getterFunction) &&
                !doesAttributeHaveObservableSideEffectOnGet(context, object,
@@ -329,7 +377,7 @@ diff --git a/v8/src/inspector/value-mirror.cc b/v8/src/inspector/value-mirror.cc
              v8::TryCatch tryCatchFunction(isolate);
              v8::Local<v8::Value> value;
              if (object->Get(context, v8Name).ToLocal(&value)) {
-@@ -1963,7 +2098,8 @@
+@@ -1963,7 +2122,8 @@
      v8::Isolate* isolate = v8::Isolate::GetCurrent();
      v8::TryCatch tryCatch(isolate);
      v8::Local<v8::Value> lengthValue;
