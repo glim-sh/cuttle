@@ -30,7 +30,7 @@ What it runs, and why each one earns its place:
                       and whether our OWN spoofs are named as lies
   are_you_a_bot       isAutomatedWithCDP and friends, over repeated loads
   CDP mouse leak      hasCDPMouseLeak from dabi's login form, filled in and
-                      submitted on production's input path - the page scores
+                      submitted with production-shaped input - the page scores
                       nothing until the form is submitted
   botstop             a live production verdict and, since v12, the signals
                       behind it
@@ -567,30 +567,12 @@ def unavailable(key: str, name: str, e: Exception) -> None:
 
 
 def open_page(s: Session, url: str, isolated: bool = True) -> int | None:
-    """Navigate, wait for the new document, and return an isolated world on it.
-
-    That is the world the humanizer's probes and Playwright's utility scripts read
-    from. Detector pages hook main-world natives to catch drivers - dabi wraps
-    querySelector and keeps its callers' stacks, rebrowser wraps getElementById and
-    getElementsByClassName - so a main-world read would score this harness. The wait
-    keys on the navigation's own loaderId: a second load of one page looks loaded by
-    URL before it has even committed.
-    """
-    nav = s.cmd("Page.navigate", {"url": url}).get("result", {})
-    if nav.get("errorText"):
-        raise NoResult(f"{url}: {nav['errorText']}")
-    deadline = time.time() + 45
-    while True:
-        frame = s.cmd("Page.getFrameTree", {}).get("result", {}).get("frameTree", {}).get("frame", {})
-        if frame.get("loaderId") == nav.get("loaderId") and s.eval("document.readyState") != "loading":
-            break
-        if time.time() > deadline:
-            raise NoResult(f"{url} did not load within 45s")
-        time.sleep(1)
-    if not isolated:
-        return None
-    world = s.cmd("Page.createIsolatedWorld", {"frameId": frame["id"], "worldName": "detect"})
-    return world["result"]["executionContextId"]
+    """probes.open_page, failing as NoResult. The isolated world is the one the
+    humanizer's probes and Playwright's utility scripts read from."""
+    try:
+        return probes.open_page(s, url, "detect" if isolated else None)
+    except RuntimeError as e:
+        raise NoResult(str(e)) from None
 
 
 def poll(s: Session, js: str, timeout: int, context: int | None = None):
@@ -657,16 +639,36 @@ def human_path(x0: float, y0: float, x1: float, y1: float):
                mt / steps * random.lognormvariate(0, 0.28))
 
 
-def click(s: Session, start: tuple[float, float], to: tuple[float, float]) -> tuple[float, float]:
-    """Move from start to to and left-click there, as production input reaches Chrome.
-
-    Through the daemon this sends Playwright's own move-down-up (crInput.ts) and the
-    humanizer supplies the path, dwell and hold. A browser this harness launched has
-    no humanizer, so it gets the humanizer's output instead: its path, then the
-    driver's press and release at the target.
+def off_centre(box: list[float]) -> tuple[float, float]:
+    """Where the humanizer presses in box (left, top, width, height) when the driver
+    aims at its centre: offCentre in humanize.go, the wide draw a field with nothing
+    over it always takes. Gaussian per axis, sigma 0.16 of the side up to 24px, kept
+    6px inside the edges and at least 2px off the centre on one axis.
     """
-    x, y = to
+    left, top, w, h = box
+    hx, hy = w / 2 - min(6, w / 4), h / 2 - min(6, h / 4)
+    for _ in range(8):
+        dx, dy = random.gauss(0, min(w * 0.16, 24)), random.gauss(0, min(h * 0.16, 24))
+        if abs(dx) <= hx and abs(dy) <= hy and max(abs(dx), abs(dy)) >= 2:
+            break
+    else:
+        dx, dy = min(2, hx), 0.0  # a box too small for its spread
+    return left + w / 2 + dx, top + h / 2 + dy
+
+
+def click(s: Session, start: tuple[float, float], box: list[float]) -> tuple[float, float]:
+    """Move from start into box (left, top, width, height) and left-click, as
+    production input reaches Chrome.
+
+    Through the daemon this sends Playwright's own move-down-up at the box's centre
+    (crInput.ts), and the humanizer moves the press off the centre and supplies the
+    path, dwell and hold. A browser this harness launched has no humanizer, so it
+    gets the humanizer's output instead: its path, minus tremor and overshoot, to
+    the point off_centre draws, then the press and release there.
+    """
     daemon = behind_daemon(s)
+    to = (box[0] + box[2] / 2, box[1] + box[3] / 2) if daemon else off_centre(box)
+    x, y = to
     if daemon:
         s.cmd("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y, "button": "none",
                                            "buttons": 0, "modifiers": 0, "force": 0})
@@ -784,7 +786,8 @@ def are_you_a_bot(s: Session) -> None:
 # The page's own rules (collectAsyncInteractions in its device_info.min.js), applied
 # locally because the response carries only the verdict: a leak is any of the first
 # six mouse events with screenX === pageX and screenY === pageY, and a click within
-# 1px of the field's rounded centre is "exact centre". Returns the click targets.
+# 1px of the field's rounded centre is "exact centre". Returns each field's box,
+# [left, top, width, height].
 DABI_WATCH_JS = r"""(() => {
   const form = document.getElementById('loginForm');
   if (!form) return null;
@@ -800,7 +803,8 @@ DABI_WATCH_JS = r"""(() => {
   for (const [name, sel] of [['email', '#email'], ['password', '#password'], ['submit', '[type=submit]']]) {
     const el = form.querySelector(sel);
     const centre = () => { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
-    at[name] = centre();
+    const r = el.getBoundingClientRect();
+    at[name] = [r.left, r.top, r.width, r.height];
     el.addEventListener('click', e => {
       const [x, y] = centre();
       seen.offsets[name] = Math.max(Math.abs(e.clientX - Math.round(x)), Math.abs(e.clientY - Math.round(y)));
@@ -820,12 +824,12 @@ def cdp_mouse_leak(s: Session) -> None:
     print("\n=== deviceandbrowserinfo / CDP mouse leak (login form) ===")
     try:
         ctx = open_page(s, DABI_INTERACTIONS_URL)
-        at = poll(s, DABI_WATCH_JS, 30, ctx)
+        boxes = poll(s, DABI_WATCH_JS, 30, ctx)
         cursor = (0.0, 0.0)  # where the humanizer's cursor starts
         for field, text in zip(("email", "password"), DABI_LOGIN):
-            cursor = click(s, cursor, at[field])
+            cursor = click(s, cursor, boxes[field])
             type_text(s, text)
-        click(s, cursor, at["submit"])
+        click(s, cursor, boxes["submit"])
         d = json.loads(poll(s, "(document.getElementById('jsonResult') || {}).textContent || null", 45, ctx))
         seen = s.eval("window.__detect", context=ctx) or {}
     except NoResult as e:

@@ -783,11 +783,11 @@ own STUN server sees no Binding Request where stock Chrome sends some. Real-time
 media connects only through a TURN server over TCP or TLS, which Chrome dials
 through the proxy. A proxied seed whose exit IP does not resolve pins a WebRTC
 handling policy instead, so ICE gathers nothing and WebRTC's own DNS lookups (a
-TURN hostname) fail rather than reach the local resolver. A connection's own `?proxy=` keeps
-the server's default timezone (`CUTTLE_FINGERPRINT_TIMEZONE`, else UTC) unless it
-also passes `geoip=true` or `timezone` and `locale` - set them together so the
-identity is coherent. `CUTTLE_PROXY` sets
-a server-level default for every seed, and its geo follows it without `geoip`.
+TURN hostname) fail rather than reach the local resolver. A connection's own
+`?proxy=` keeps the server's default timezone (`CUTTLE_FINGERPRINT_TIMEZONE`,
+else UTC) unless it also passes `geoip=true` or `timezone` and `locale` - set
+them together so the identity is coherent. `CUTTLE_PROXY` sets a server-level
+default for every seed, and its geo follows it without `geoip`.
 
 ## Running on a server
 

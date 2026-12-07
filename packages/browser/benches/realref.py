@@ -10,19 +10,28 @@ Headed on purpose. cuttle runs headed under Xvfb, and a headless reference score
 headlessRating 67 where a real browser scores 0 - measuring against it flatters
 us on exactly the signals that decide the outcome.
 
+Seeded on purpose too. Real Chrome runs under its variations seed, whose field
+trials switch features on and off (Topics and Fenced Frames among them, see
+patch 0069), and a fresh profile has none. So the default profile's Local State,
+VariationsSeedV2 and VariationsSafeSeedV2 are copied, unread, into the throwaway
+profile, which is deleted on exit; --no-seed measures an unseeded Chrome.
+
 Dependency-free: the raw CDP websocket is hand-rolled because the Windows
 reference box has no websocket-client and should not need one.
 
-Usage: realref.py [--json out.json]
+Usage: realref.py [--json out.json] [--no-seed]
 
-Copy probes.py alongside it: the probe JS, BOTSTOP_JS and scrub are shared with
-detect.py.
+Copy probes.py alongside it: the probe JS, BOTSTOP_JS, open_page and scrub are
+shared with detect.py.
 """
 from __future__ import annotations
 
+import atexit
 import base64
 import json
 import os
+import re
+import shutil
 import socket
 import struct
 import subprocess
@@ -40,12 +49,39 @@ CANDIDATES = [
     r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
 ]
 PORT = 9614
+SEED_FILES = ("Local State", "VariationsSeedV2", "VariationsSafeSeedV2")
+
 
 def find_chrome() -> str:
     for c in CANDIDATES:
         if os.path.exists(c):
             return c
     sys.exit("real Chrome not found")
+
+
+def copy_seed(profile: str) -> list[str]:
+    """Copy whichever SEED_FILES the default Chrome user-data dir holds into
+    profile, byte for byte and unread. Returns the names copied."""
+    if sys.platform == "darwin":
+        src = Path.home() / "Library" / "Application Support" / "Google" / "Chrome"
+    elif os.environ.get("LOCALAPPDATA"):
+        src = Path(os.environ["LOCALAPPDATA"]) / "Google" / "Chrome" / "User Data"
+    else:
+        return []
+    copied = [n for n in SEED_FILES if (src / n).is_file()]
+    for n in copied:
+        shutil.copyfile(src / n, Path(profile) / n)
+    return copied
+
+
+def close(proc: subprocess.Popen, profile: str) -> None:
+    """Stop Chrome, then delete its throwaway profile and the seed copied into it."""
+    proc.terminate()
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+    shutil.rmtree(profile, ignore_errors=True)
 
 
 class Conn:
@@ -100,26 +136,27 @@ class Conn:
         return r.get("result", {}).get("result", {}).get("value")
 
 
-def open_isolated(c: Conn, url: str) -> int:
-    """Navigate, wait for the new document, and return an isolated world on it.
+def hide_host_zone(metrics: dict, zone: str | None) -> dict:
+    """metrics with the host's time zone relabelled <host-zone>.
 
-    Detector pages hook main-world natives to catch drivers, so detect.py reads
-    them from an isolated world; the reference reads them the same way. The wait
-    keys on the navigation's own loaderId, as detect.py's open_page does.
+    posture.json is public and the zone places the reference machine. The
+    checkpoint compares only offsets and whether the zones a page reads agree,
+    which the label keeps.
     """
-    nav = c.cmd("Page.navigate", {"url": url}).get("result", {})
-    if nav.get("errorText"):
-        raise RuntimeError(nav["errorText"])
-    deadline = time.time() + 45
-    while True:
-        frame = c.cmd("Page.getFrameTree", {}).get("result", {}).get("frameTree", {}).get("frame", {})
-        if frame.get("loaderId") == nav.get("loaderId") and c.eval("document.readyState", False) != "loading":
-            break
-        if time.time() > deadline:
-            raise TimeoutError(f"{url} did not load within 45s")
-        time.sleep(1)
-    world = c.cmd("Page.createIsolatedWorld", {"frameId": frame["id"], "worldName": "realref"})
-    return world["result"]["executionContextId"]
+    def label(v):
+        if isinstance(v, str):
+            return "<host-zone>" if v == zone else v
+        if isinstance(v, list):
+            return [label(x) for x in v]
+        if isinstance(v, dict):
+            return {k: label(x) for k, x in v.items()}
+        return v
+    out = label(metrics)
+    lm = out.get("probes", {}).get("last_modified")
+    if isinstance(lm, dict) and isinstance(lm.get("date"), str):
+        # Date's toString ends in the zone's long name, in parentheses.
+        lm["date"] = re.sub(r"\([^()]*\)$", "(<host-zone>)", lm["date"])
+    return out
 
 
 def main() -> int:
@@ -128,6 +165,9 @@ def main() -> int:
         out = sys.argv[sys.argv.index("--json") + 1]
     chrome = find_chrome()
     profile = tempfile.mkdtemp()
+    copied = [] if "--no-seed" in sys.argv else copy_seed(profile)
+    print(f"[realref] variations seed {'copied' if 'VariationsSeedV2' in copied else 'NOT copied'}"
+          f" ({', '.join(copied) or 'no files'})", file=sys.stderr)
     proc = subprocess.Popen(
         [chrome, f"--remote-debugging-port={PORT}", f"--user-data-dir={profile}",
          "--no-first-run", "--no-default-browser-check", "--remote-allow-origins=*",
@@ -135,6 +175,7 @@ def main() -> int:
          # window's display, and a secondary monitor is not the laptop baseline.
          "--window-position=0,0", "about:blank"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    atexit.register(close, proc, profile)
     targets = None
     for _ in range(120):
         try:
@@ -169,6 +210,7 @@ def main() -> int:
         " mmRes: matchMedia(`(resolution: ${devicePixelRatio}dppx)`).matches,"
         " heapLimitGB: (performance.memory ? +(performance.memory.jsHeapSizeLimit/1073741824).toFixed(2) : null)})"))
 
+    zone = c.eval("Intl.DateTimeFormat().resolvedOptions().timeZone", False)
     metrics["probes"] = probes.run(c)
 
     c.cmd("Page.navigate", {"url": "https://abrahamjuliot.github.io/creepjs/"})
@@ -207,7 +249,7 @@ def main() -> int:
     # The page explains every signal in prose, so HUMAN and AUTOMATED appear in its
     # body whatever the verdict: read the verdict element, as detect.py does.
     try:
-        ctx = open_isolated(c, "https://botstop.io/")
+        ctx = probes.open_page(c, "https://botstop.io/", "realref")
         deadline = time.time() + 90
         d = None
         while d is None:
@@ -221,6 +263,7 @@ def main() -> int:
         metrics["botstop"] = {"error": f"{type(e).__name__}: {probes.scrub(str(e))}"}
 
     proc.terminate()
+    metrics = hide_host_zone(metrics, zone)
     print(json.dumps(metrics, indent=2, sort_keys=True))
     if out:
         Path(out).write_text(json.dumps(metrics, indent=2, sort_keys=True) + "\n")

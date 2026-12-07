@@ -166,9 +166,10 @@ sccache --show-stats   # inside the build container, or wherever SCCACHE_DIR poi
 ### Version-bump sync gotchas
 
 A new tag can move depot_tools and DEPS under the recovery sync (Stage 2b), so
-expect the first sync of a bump to break. What broke on 154 -> 156, and why, is
-in [the knowledge finding](../../docs/knowledge/findings/chromium-bump-breaks-the-source-sync.md);
-`build-linux.sh` now handles the first two:
+expect the first sync of a bump to break. What broke on 154 -> 156 and
+156 -> 158, and why, is in
+[the knowledge finding](../../docs/knowledge/findings/chromium-bump-breaks-the-source-sync.md);
+`build-linux.sh` now handles all but the 429 recovery:
 
 - **An absolute `gclient_gn_args_file`** (ungoogled's depot_tools patch) is
   rejected by newer depot_tools; the rewrite is dropped and the relative name is
@@ -509,7 +510,9 @@ now spoofs that surface, keyed on the persona's `--fingerprint-gpu-renderer`:
 - **0060** makes WebGPU's `requestAdapter` resolve null for a CPU adapter under
   a persona (as real Chrome does with no usable GPU, and including
   `forceFallbackAdapter`), and reports `bgra8unorm` as the preferred canvas
-  format - the Linux build's `rgba8unorm` is a tell even with no adapter.
+  format - the Linux build's `rgba8unorm` is a tell even with no adapter -
+  except under the Linux persona, which keeps `rgba8unorm` as real Linux Chrome
+  does.
 
 It is still a table over a different implementation, with known edges. 0059
 deceives only the known shapes: a detector compiling its own shader sees the
@@ -653,12 +656,15 @@ warm cache volume keeps a rebuild to minutes.
      adds `hasCDPMouseLeak`. That last one is live against real Chromium and is
      the one that matters here, because cuttle dispatches input over raw CDP. The
      page scores nothing until its login form is submitted, so `detect.py` clicks
-     into the fields, types the login and submits it with input shaped as
-     production sends it (through the daemon's humanizer when one is in the path),
-     then reads `#jsonResult`. The response carries only the verdict, so it also
-     applies the page's own rule locally - a leak is any of the first six mouse
-     events with `screenX === pageX` and `screenY === pageY` - and records how far
-     each click landed from the field's centre.
+     into the fields, types the login and submits it with production-shaped
+     input: through the daemon's humanizer when one is in the path, otherwise the
+     humanizer's output sent by the harness itself (its cursor path minus tremor
+     and overshoot, a press off the field's centre drawn as the humanizer draws
+     it, and its keystroke timing). Then it reads `#jsonResult`. The response
+     carries only the verdict, so it also applies the page's own rule locally - a
+     leak is any of the first six mouse events with `screenX === pageX` and
+     `screenY === pageY` - and records how far each click landed from the field's
+     centre.
    - [rebrowser-bot-detector](https://bot-detector.rebrowser.net/) - driver-layer
      leaks, not persona plausibility. Its probes must be triggered from the
      driver; results land in `#detections-json`.
@@ -676,7 +682,9 @@ warm cache volume keeps a rebuild to minutes.
    `bot.incolumitas.com` self-reports v0.6.3 (June 2024) and its author moved on
    to botstop; `browserscan.net` and `pixelscan.net` carry paid placements for the
    antidetect browsers they grade, and at least one of their checks moves on a
-   single flag. Do not treat a green score from those as evidence.
+   single flag; `iphey.com` scores against its own vendor's database; and
+   Fingerprint's playground (`demo.fingerprint.com`) deliberately runs a reduced,
+   older model. Do not treat a green score from those as evidence.
 
 8. **Publish the browser release.** Tag `browser-v<CHROMIUM_VERSION>-<N>`, both
    tarballs, and the verification block from steps 4-7 in the body. Then pin it:
@@ -795,9 +803,9 @@ seed switches off (Topics, Attribution Reporting, Fenced Frames), `0070`,
 the persona's gzip OS byte and Blob native line endings, `0071`, the persona
 OS's `Math.tanh` bits on measured inputs, `0072`, the built-in AI
 `availability()` answers real desktop Chrome gives, and `0073`, client hints
-that carry the values JS reports. Dropped: `0068` (an
-ungoogled-compat fix for 156 that ungoogled 158 made unnecessary), `0041-chrome-stealth-defaults` (see the
-build-pipeline plan, L2), `0036-storage-estimate-from-cli` (stock 154 already
+that carry the values JS reports. Dropped: `0068` (an ungoogled-compat fix for
+156 that ungoogled 158 made unnecessary), `0041-chrome-stealth-defaults` (see
+the build-pipeline plan, L2), `0036-storage-estimate-from-cli` (stock 154 already
 reports a static quota, and the override created the tell it was meant to hide),
 and `0002-headless-window-chrome` and `0045-headless-user-agent` after the 154
 rebase. Those two patched `headless/lib/{renderer,browser}`, which only the
