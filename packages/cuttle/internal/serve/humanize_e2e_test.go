@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -45,6 +46,8 @@ const widgetSetupJS = `(function(){
  function open(){t.setAttribute('aria-expanded','true');bd.style.display='block';p.style.display='block';}
  function close(){t.setAttribute('aria-expanded','false');bd.style.display='none';p.style.display='none';}
  t.addEventListener('click',function(){t.getAttribute('aria-expanded')==='true'?close():open();});
+ window.downs=[];t.addEventListener('pointerdown',function(e){var r=t.getBoundingClientRect();
+  window.downs.push({dx:e.clientX-(r.left+r.width/2),dy:e.clientY-(r.top+r.height/2),p:e.pressure});});
  bd.addEventListener('click',close);
  return 1;
 })()`
@@ -304,5 +307,90 @@ func TestE2EHumanizedClickTogglesRealWidget(t *testing.T) {
 			t.Fatalf("click %d: aria-expanded=%q, want %q (humanized click did not register cleanly)", i, got, want)
 		}
 	}
-	fmt.Printf("e2e: %d humanized clicks each toggled the widget cleanly\n", iterations)
+	// The clicks that opened the widget pressed the trigger itself: each must sit
+	// more than 1px off its centre and carry a held mouse's pressure.
+	var downs []struct{ DX, DY, P float64 }
+	if err := json.Unmarshal([]byte(c.evalString(t, sid, "JSON.stringify(window.downs)")), &downs); err != nil {
+		t.Fatalf("read pointerdowns: %v", err)
+	}
+	if len(downs) < iterations/2 {
+		t.Fatalf("trigger saw %d pointerdowns, want at least %d", len(downs), iterations/2)
+	}
+	for i, d := range downs {
+		if math.Abs(d.DX) <= 1 && math.Abs(d.DY) <= 1 {
+			t.Fatalf("pointerdown %d at (%+.2f,%+.2f) from the trigger's centre, want more than 1px off", i, d.DX, d.DY)
+		}
+		if d.P != mouseDownForce {
+			t.Fatalf("pointerdown %d pressure %v, want %v", i, d.P, mouseDownForce)
+		}
+	}
+	fmt.Printf("e2e: %d humanized clicks each toggled the widget cleanly; trigger downs %+v\n", iterations, downs)
+}
+
+// TestE2EWheelNotches: every wheel event a humanized scroll produces is one whole
+// notch, so a page reads the same wheelDeltaY-to-deltaY ratio a real wheel gives.
+func TestE2EWheelNotches(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	browserWS := launchChrome(t)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		clientWS, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		proxyCDPWebsocket(context.Background(), clientWS, browserWS, "e2e", cdpSessionOpts{humanize: true})
+	}))
+	defer proxy.Close()
+
+	c := dialCDP(ctx, t, "ws"+strings.TrimPrefix(proxy.URL, "http"))
+	tgt := c.call(t, "", "Target.createTarget", map[string]any{"url": "about:blank"})
+	var tt struct {
+		TargetID string `json:"targetId"`
+	}
+	_ = json.Unmarshal(tgt, &tt)
+	att := c.call(t, "", "Target.attachToTarget", map[string]any{"targetId": tt.TargetID, "flatten": true})
+	var at struct {
+		SessionID string `json:"sessionId"`
+	}
+	_ = json.Unmarshal(att, &at)
+	sid := at.SessionID
+	c.call(t, sid, "Runtime.enable", nil)
+	setup := `(function(){document.body.style.height='20000px';window.wheels=[];` +
+		`addEventListener('wheel',function(e){wheels.push([e.deltaY,e.wheelDeltaY,e.deltaMode]);});return 1;})()`
+	if c.evalNumber(t, sid, setup) != 1 {
+		t.Fatal("wheel page setup failed")
+	}
+
+	c.call(t, sid, "Input.dispatchMouseEvent", map[string]any{"type": "mouseWheel", "x": 200, "y": 200, "deltaX": 0, "deltaY": 330})
+	// Chrome coalesces wheel events queued within one frame, summing deltaY and
+	// wheelDeltaY alike, so a page sees whole multiples of a notch, all at the
+	// notch's ratio, adding up to the rounded request.
+	notch := wheelNotchPx()
+	want := math.Round(330/notch) * notch
+	var wheels [][3]float64
+	for range 50 {
+		if err := json.Unmarshal([]byte(c.evalString(t, sid, "JSON.stringify(wheels)")), &wheels); err != nil {
+			t.Fatalf("read wheels: %v", err)
+		}
+		var sum float64
+		for _, w := range wheels {
+			sum += w[0]
+		}
+		if sum >= want {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	var sum float64
+	for i, w := range wheels {
+		sum += w[0]
+		ticks := w[0] / notch
+		if ticks != math.Round(ticks) || w[1] != -120*ticks || w[2] != 0 {
+			t.Fatalf("wheel %d: deltaY %v wheelDeltaY %v deltaMode %v, want whole %vpx notches at wheelDeltaY -120 each", i, w[0], w[1], w[2], notch)
+		}
+	}
+	if sum != want {
+		t.Fatalf("page scrolled %vpx in %v, want %v", sum, wheels, want)
+	}
 }

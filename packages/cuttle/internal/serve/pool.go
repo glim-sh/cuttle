@@ -1477,6 +1477,7 @@ func startChrome(binary string, args []string) (processHandle, error) {
 	// lifecycle (signalTerm/kill), so the process must outlive the HTTP request
 	// that launched it.
 	cmd := exec.CommandContext(context.Background(), binary, args...)
+	cmd.Env = chromeEnv(os.Environ(), args)
 	cmd.Stdout = nil
 	cmd.Stderr = os.Stderr
 	// Chrome gets its own process group so a group-wide SIGTERM does not reach
@@ -1508,6 +1509,24 @@ func startChrome(binary string, args []string) (processHandle, error) {
 		logChromeExit(pid, werr, intentional)
 	}()
 	return h, nil
+}
+
+// chromeEnv sets TZ to the zone the args pass in --fingerprint-timezone (the last
+// one, as Chrome reads it). Patch 0032 moves only ICU's zone, while libc-formatted
+// local times such as document.lastModified read TZ, so without it they report
+// the container's UTC under a persona that says otherwise.
+func chromeEnv(base, args []string) []string {
+	tz := ""
+	for _, a := range args {
+		if v, ok := strings.CutPrefix(a, "--fingerprint-timezone="); ok {
+			tz = v
+		}
+	}
+	if tz == "" {
+		return base
+	}
+	env := slices.DeleteFunc(slices.Clone(base), func(kv string) bool { return strings.HasPrefix(kv, "TZ=") })
+	return append(env, "TZ="+tz)
 }
 
 // groupDrainTimeout is how long Chrome's helpers get to exit on their own once

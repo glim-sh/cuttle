@@ -85,11 +85,12 @@ func defaultSeed() int {
 // Overridable so the golden test pins both personas host-independently.
 var personaArch = func() string { return runtime.GOARCH }
 
-func personaIsMacOS() bool { return personaArch() == "arm64" }
+// PersonaIsMacOS reports whether this build presents the macOS persona.
+func PersonaIsMacOS() bool { return personaArch() == "arm64" }
 
 // personaPlatform is the --fingerprint-platform value for the current persona.
 func personaPlatform() string {
-	if personaIsMacOS() {
+	if PersonaIsMacOS() {
 		return "macos"
 	}
 	return "windows"
@@ -132,12 +133,14 @@ type BuildArgsInput struct {
 // a long-hidden tab's renderer being deprioritized and its timers clamped.
 // Measured: a tab hidden ~35min fell to ~1fps and 3s clicks even with focus
 // emulation, against sub-second freshly hidden.
+//
+// No --disable-popup-blocking, although Playwright's launcher adds it: a page can
+// test that a gesture-less window.open is blocked, as every real Chrome does.
 var baseChromeArgs = []string{
 	"--no-first-run",
 	"--no-default-browser-check",
 	"--disable-dev-shm-usage",
 	"--disable-extensions",
-	"--disable-popup-blocking",
 	"--disable-background-networking",
 	"--metrics-recording-only",
 	"--ignore-gpu-blocklist",
@@ -225,7 +228,7 @@ func argKey(arg string) string {
 // Accept-Language header, and a residential network profile.
 // Returns nil unless a fork binary is selected via CUTTLE_BROWSER_BINARY.
 //
-// The persona is selected by build target (personaIsMacOS):
+// The persona is selected by build target (PersonaIsMacOS):
 //   - linux/amd64 -> Windows. The container spoofs a Direct3D11 GPU pair, so a
 //     forced Windows UA + Windows fonts + platform=windows are all coherent.
 //   - linux/arm64 -> macOS. Runs native on Apple Silicon; a real Mac reports the
@@ -259,7 +262,7 @@ func ForkParityArgs(locale, proxy string) []string {
 	// draws 2D canvas with analytic AA; llvmpipe picks 4x MSAA, whose pixels are
 	// what a real Mac produces (lowEntropyImageData 128/191/64 vs Windows 178/247/56).
 	personaExtra := []string{"--msaa_is_slow"}
-	if personaIsMacOS() {
+	if PersonaIsMacOS() {
 		// Measured on a real Mac running macOS 26.7: Chrome reports
 		// platformVersion "26.7.0" while the UA keeps the frozen 10_15_7 token.
 		// This must stay paired with the macOS voice table, which was captured on
@@ -407,7 +410,7 @@ const (
 // both absent, so turning them on would create a divergence while closing one.
 func blinkFeatures() string {
 	features := []string{"WebShare"}
-	if personaIsMacOS() {
+	if PersonaIsMacOS() {
 		features = append(features, "BarcodeDetector")
 	}
 	return "--enable-blink-features=" + strings.Join(features, ",")
@@ -466,7 +469,7 @@ var windowsMachines = []windowsMachine{
 // binary. Mirrors AppleSiliconArgs; see windowsMachines for why the binary's own
 // pools are not enough.
 func WindowsMachineArgs(seed string) []string {
-	if os.Getenv(BinaryPathEnv) == "" || personaIsMacOS() {
+	if os.Getenv(BinaryPathEnv) == "" || PersonaIsMacOS() {
 		return nil
 	}
 	m := windowsMachines[seedIndex(seed, "winmachine", len(windowsMachines))]
@@ -490,7 +493,7 @@ func WindowsMachineArgs(seed string) []string {
 // desktop measured at 16. Reporting 8 everywhere made every persona look like a
 // low-RAM machine.
 func AppleSiliconArgs(seed, screen string) []string {
-	if os.Getenv(BinaryPathEnv) == "" || !personaIsMacOS() {
+	if os.Getenv(BinaryPathEnv) == "" || !PersonaIsMacOS() {
 		return nil
 	}
 	m := appleModelFor(seed, screen)
@@ -549,7 +552,7 @@ func appleScreens() []screenSize {
 }
 
 func screenChoices() []screenSize {
-	if personaIsMacOS() {
+	if PersonaIsMacOS() {
 		return screenChoicesMacOS
 	}
 	return screenChoicesWindows
@@ -558,7 +561,7 @@ func screenChoices() []screenSize {
 // taskbarHeight is the desktop chrome the OS reserves off the screen edge, which
 // is what makes screen.availHeight smaller than screen.height.
 func taskbarHeight() int {
-	if personaIsMacOS() {
+	if PersonaIsMacOS() {
 		return 95
 	}
 	return 48
@@ -617,7 +620,7 @@ func parseScreen(v string) (screenSize, error) {
 // screenFor picks the seed's screen, or the operator's when one is pinned.
 // screen is a value ValidScreen accepted; an empty one means per-seed.
 func screenFor(seed, screen string) screenSize {
-	if personaIsMacOS() {
+	if PersonaIsMacOS() {
 		return appleModelFor(seed, screen).screen
 	}
 	if screen != "" {

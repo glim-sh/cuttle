@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"encoding/json"
 	"math"
 	"math/rand/v2"
 	"slices"
@@ -145,4 +146,54 @@ func medianF(xs []float64) float64 {
 		return c[n/2]
 	}
 	return (c[n/2-1] + c[n/2]) / 2
+}
+
+// TestOffCentreStaysInsideAndOffCentre: a press point is never within 1px of the
+// element's centre even after rounding to whole pixels (a detector flags that),
+// stays inside the box off its edges, and clusters toward the centre the way
+// human aim does.
+func TestOffCentreStaysInsideAndOffCentre(t *testing.T) {
+	boxes := []aimBox{{100, 200, 50, 40}, {0, 0, 8, 8}, {10, 10, 16, 16}, {40, 300, 320, 36}, {5, 5, 900, 600}}
+	for _, b := range boxes {
+		cx, cy := b.x+b.w/2, b.y+b.h/2
+		inX, inY := math.Min(aimInsetPx, b.w/4), math.Min(aimInsetPx, b.h/4)
+		const seeds = 2000
+		offs := make([]float64, 0, 2*seeds)
+		for seed := range uint64(seeds) {
+			for _, spread := range []float64{1, 0.5} {
+				x, y := offCentre(newTestRNG(seed), b, spread)
+				if x < b.x+inX-1e-9 || x > b.x+b.w-inX+1e-9 || y < b.y+inY-1e-9 || y > b.y+b.h-inY+1e-9 {
+					t.Fatalf("box %+v seed %d: (%v,%v) outside the inset box", b, seed, x, y)
+				}
+				if math.Max(math.Abs(x-cx), math.Abs(y-cy)) < aimMinOffPx-1e-9 {
+					t.Fatalf("box %+v seed %d: (%v,%v) within %vpx of the centre on both axes", b, seed, x, y, aimMinOffPx)
+				}
+				offs = append(offs, math.Abs(x-cx)/(b.w/2-inX))
+			}
+		}
+		// In a box only a few px across the 2px floor pushes every draw to the rim.
+		if m := medianF(offs); b.w >= 30 && b.h >= 30 && m > 0.5 {
+			t.Fatalf("box %+v: median |dx| is %.2f of the reachable half-width, want aim biased to the centre", b, m)
+		}
+	}
+}
+
+func TestSetButtonForce(t *testing.T) {
+	cases := []struct {
+		params map[string]any
+		want   any
+	}{
+		{map[string]any{cdpType: "mousePressed", "button": "left"}, mouseDownForce},
+		{map[string]any{cdpType: "mouseMoved", "buttons": json.Number("1")}, mouseDownForce},
+		{map[string]any{cdpType: "mouseMoved"}, nil},
+		{map[string]any{cdpType: "mouseReleased", "buttons": json.Number("0")}, nil},
+		{map[string]any{cdpType: "mouseReleased", "buttons": json.Number("2")}, mouseDownForce},
+		{map[string]any{cdpType: "mousePressed", "force": 0.8}, 0.8},
+	}
+	for _, c := range cases {
+		setButtonForce(c.params)
+		if got := c.params["force"]; got != c.want {
+			t.Errorf("%v: force %v, want %v", c.params, got, c.want)
+		}
+	}
 }
