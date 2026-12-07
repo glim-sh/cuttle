@@ -1,0 +1,164 @@
+# cuttle stealth-chromium patch #72 - built-in AI availability() answers like
+# real desktop Chrome under a persona.
+#
+# Source: chromium 158.0.8127.107 (ungoogled-chromium applied)
+#   chrome/browser/ai/ai_manager.h
+#   chrome/browser/ai/ai_manager.cc
+#   components/language_detection/content/browser/content_language_detection_driver.cc
+#
+# Authored for cuttle, not derived from the clark series.
+#
+# ungoogled's fix-building-with-prunned-binaries.patch sets
+# use_on_device_model_service = false, so OptimizationGuideGlobalState builds
+# the stub OnDeviceCapability, whose model broker drops every connection:
+# LanguageModel.availability() and Summarizer.availability() answered
+# "unavailable" within 2 ms. ungoogled never downloads the language detection
+# model either, so LanguageDetector.availability() stayed "downloadable".
+# Detectors score an instant "unavailable" as automation.
+#
+# Real Chrome 158 under its variations seed (measured on Windows 11 and macOS,
+# each on a fresh profile given the everyday profile's seed files) answers
+# LanguageModel and Summarizer "downloadable" once its model check has run. On
+# macOS the first query in the process starts the check and answers 458-1021 ms
+# later; on Windows the check runs at startup, so a query 3 s after launch
+# answered 2490 ms later and one 20 s after launch in 1 ms. Every later query
+# answers at once. A fresh profile without the seed is no stable target: it
+# answered after about 2 s or never, run to run. An everyday profile holds the
+# language detection model, so LanguageDetector reads "available".
+#
+# Under a persona the browser now answers that way, after the usual feature,
+# permissions-policy, enterprise-policy and language checks, so an unsupported
+# language still reads "unavailable" at once: on macOS the first LanguageModel
+# or Summarizer query answers "downloadable" 450-1020 ms later, on Windows
+# every query before 5.2-5.8 s of process uptime waits until then (both fixed
+# per seed), and every other query answers at once. The Linux persona is
+# unmeasured and follows Windows: real Linux Chrome ships the on-device model
+# service too.
+#
+# Only availability() changes. create() asks the same question first, so it
+# matches real Chrome up to the download: before any user activation it
+# rejects with NotAllowedError, as real Chrome does on both OSes. After a user
+# activation it rejects with InvalidStateError at once, where real Chrome would
+# start the model download. LanguageDetector.create() no longer needs a user
+# activation and stays pending, as it already did with one: the model never
+# arrives.
+#
+# With no persona nothing changes.
+diff --git a/chrome/browser/ai/ai_manager.cc b/chrome/browser/ai/ai_manager.cc
+--- a/chrome/browser/ai/ai_manager.cc
++++ b/chrome/browser/ai/ai_manager.cc
+@@ -17,8 +17,11 @@
+ #include "base/metrics/field_trial_params.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/notreached.h"
++#include "base/process/process.h"
+ #include "base/strings/strcat.h"
+ #include "base/strings/stringprintf.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/time/time.h"
+ #include "base/types/expected.h"
+ #include "base/types/optional_ref.h"
+ #include "base/types/pass_key.h"
+@@ -38,6 +41,7 @@
+ #include "chrome/browser/optimization_guide/optimization_guide_keyed_service.h"
+ #include "chrome/browser/optimization_guide/optimization_guide_keyed_service_factory.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/common/cuttle_seed.h"
+ #include "components/language/core/common/locale_util.h"
+ #include "components/on_device_ai/ai_utils.h"
+ #include "components/optimization_guide/core/delivery/model_util.h"
+@@ -849,6 +853,11 @@
+     return;
+   }
+ 
++  if (cuttle::seed::GetPersona() != cuttle::seed::Persona::kNone) {
++    AnswerAvailabilityForPersona(std::move(callback));
++    return;
++  }
++
+   if (base::FeatureList::IsEnabled(
+           optimization_guide::kOptimizationGuideManifestBroker)) {
+     CanCreateSessionWithConfig<
+@@ -1124,6 +1133,11 @@
+     }
+   }
+ 
++  if (cuttle::seed::GetPersona() != cuttle::seed::Persona::kNone) {
++    AnswerAvailabilityForPersona(std::move(callback));
++    return;
++  }
++
+   if (base::FeatureList::IsEnabled(
+           optimization_guide::kOptimizationGuideManifestBroker)) {
+     CanCreateSessionWithConfig<
+@@ -1677,6 +1691,30 @@
+       base::BindOnce(&GetUseCaseFromFeatureConfig<FeatureConfigProto>));
+ }
+ 
++void AIManager::AnswerAvailabilityForPersona(
++    CanCreateLanguageModelCallback callback) {
++  // Real Chrome answers once its model check has run. On macOS the first query
++  // in the process starts it and answers 450-1020 ms later; on Windows it runs
++  // at startup and is done about 5.5 s after launch. Later queries answer at
++  // once.
++  static const base::TimeTicks ready_at = [] {
++    const int jitter =
++        static_cast<int>(cuttle::seed::Hash("ai-model-ready") % 571);
++    if (cuttle::seed::GetPersona() == cuttle::seed::Persona::kMacOS) {
++      return base::TimeTicks::Now() + base::Milliseconds(450 + jitter);
++    }
++    const base::TimeDelta uptime =
++        base::Time::Now() - base::Process::Current().CreationTime();
++    return base::TimeTicks::Now() - uptime +
++           base::Milliseconds(5200 + jitter);
++  }();
++  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
++      FROM_HERE,
++      base::BindOnce(std::move(callback),
++                     blink::mojom::ModelAvailabilityCheckResult::kDownloadable),
++      std::max(ready_at - base::TimeTicks::Now(), base::TimeDelta()));
++}
++
+ void AIManager::FinishCanCreateSession(
+     CanCreateLanguageModelCallback callback,
+     std::optional<optimization_guide::mojom::ModelUnavailableReason> reason,
+diff --git a/chrome/browser/ai/ai_manager.h b/chrome/browser/ai/ai_manager.h
+--- a/chrome/browser/ai/ai_manager.h
++++ b/chrome/browser/ai/ai_manager.h
+@@ -253,6 +253,12 @@
+   void RenderWidgetHostDestroyed(
+       content::RenderWidgetHost* widget_host) override;
+ 
++  // Answers a LanguageModel or Summarizer availability query the way real
++  // Chrome 158 does under its variations seed: "downloadable" once the model
++  // check has run. ungoogled builds without the on-device model service, so
++  // the broker would answer "unavailable" at once.
++  void AnswerAvailabilityForPersona(CanCreateLanguageModelCallback callback);
++
+   void FinishCanCreateSession(
+       CanCreateLanguageModelCallback callback,
+       std::optional<optimization_guide::mojom::ModelUnavailableReason> reason,
+diff --git a/components/language_detection/content/browser/content_language_detection_driver.cc b/components/language_detection/content/browser/content_language_detection_driver.cc
+--- a/components/language_detection/content/browser/content_language_detection_driver.cc
++++ b/components/language_detection/content/browser/content_language_detection_driver.cc
+@@ -8,6 +8,7 @@
+ 
+ #include "base/files/file.h"
+ #include "components/language_detection/core/browser/language_detection_model_provider.h"
++#include "third_party/blink/common/cuttle_seed.h"
+ 
+ namespace language_detection {
+ 
+@@ -39,6 +40,12 @@
+     std::move(callback).Run(mojom::LanguageDetectionModelStatus::kNotAvailable);
+     return;
+   }
++  // Real Chrome 158 holds the detection model by the time a page asks;
++  // ungoogled never downloads it, so this would stay kAfterDownload.
++  if (cuttle::seed::GetPersona() != cuttle::seed::Persona::kNone) {
++    std::move(callback).Run(mojom::LanguageDetectionModelStatus::kReadily);
++    return;
++  }
+   if (language_detection_model_provider_->HasValidModelFile()) {
+     std::move(callback).Run(mojom::LanguageDetectionModelStatus::kReadily);
+     return;

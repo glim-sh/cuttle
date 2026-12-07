@@ -1,7 +1,7 @@
 # cuttle stealth-chromium patch #55 - seed-stable canvas noise, consistent
 # readback.
 #
-# Source: chromium 156.0.8078.47 (post-ungoogled text)
+# Source: chromium 158.0.8127.107 (ungoogled-chromium applied)
 #   third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
 #   third_party/blink/renderer/platform/image-encoders/image_encoder.h
 #   third_party/blink/renderer/platform/image-encoders/image_encoder.cc
@@ -12,18 +12,38 @@
 # and reload - a draw-twice-and-compare tell with no per-seed identity (issue
 # #80). This keys it on the seed instead:
 # - ShuffleSubchannelColorData runs a splitmix64 stream seeded with
-#   Hash("canvas.image-data") ^ FastHash(pixels read), and only touches visible
-#   edge pixels, so a clearRect or solid-fill readback stays exact.
+#   Hash("canvas.image-data") ^ a hash of the pixels read, and only touches
+#   visible edge pixels, so a clearRect or solid-fill readback stays exact.
+#   The hash and the edge test see only alpha and the colour of opaque pixels:
+#   the bytes a first accelerated readback's unpremultiply rounding cannot
+#   move, so that read differs from later ones by the rounding alone (#137).
+# - A channel its delta would carry past 255 moves down by the delta instead
+#   of wrapping to near black as Bromite's macro did (#126 R1).
 # - ImageEncoder noises a private RGBA copy on both the one-shot and the
 #   streaming path, so toDataURL, toBlob and convertToBlob agree and the
 #   canvas backing store is never written.
 # - --fingerprint-noise=false turns it off, as it does the audio and WebGL
 #   noise; the canvas runtime flag alone left it on.
-# On the macOS persona an accelerated readback unpremultiplies on the CPU, as
-# real Mac Chrome's Graphite does. Ganesh does it on the GPU with different
-# rounding, so the first getImageData or toDataURL of a canvas differed from
-# every read after its fallback to CPU (real Windows Chrome does the same, so
-# that persona keeps it).
+# A 2D canvas reads back from the GPU until its second getImageData drops it
+# to CPU raster (a willReadFrequently canvas starts there), and the GPU and
+# CPU unpremultiply with different rounding. Real Windows Chrome runs Ganesh
+# as the container does, so the Windows persona keeps the native path. Real
+# Mac Chrome 158's Graphite unpremultiplies a read of 64x64 pixels or more in
+# a float32 shader (colour times Apple's 1/alpha) and a smaller one on the
+# CPU; the macOS persona reads premultiplied and converts the same way, which
+# on real Mac Chrome 158 (M1 Max) matched every premultiplied colour/alpha
+# pair and both probe canvases byte for byte.
+# What a page sees on the macOS persona: its first getImageData of 64x64 or
+# more, and a toDataURL before the drop, differ from later reads only where a
+# translucent pixel's exact unpremultiplied value is a .5 tie the CPU rounds
+# the other way, each by 1 (real Mac: 23 bytes on a text probe, 24 on a
+# shapes probe). Reads under 64x64, later reads, fresh canvases compared with
+# each other, willReadFrequently canvases, and toBlob/convertToBlob (which
+# read premultiplied) are stable. Whether a canvas flips depends on its
+# pixels: real Graphite strokes a circle with analytic AA whose faint edge
+# lands on such ties, while the container's Ganesh uses 4x MSAA (alphas
+# 45/90/134/179) and does not, so a text-free shapes canvas that flips on real
+# Mac can read stable here.
 # measureText and client rects keep Bromite's per-Document factor; cuttle
 # passes neither --fingerprinting-canvas-measuretext-noise nor
 # --fingerprinting-client-rects-noise.
@@ -31,7 +51,7 @@
 diff --git a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc b/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
 --- a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
 +++ b/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
-@@ -4,10 +4,15 @@
+@@ -4,10 +4,14 @@
  
  #include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
  
@@ -40,7 +60,6 @@ diff --git a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
 +
 +#include "base/compiler_specific.h"
 +#include "base/containers/span.h"
-+#include "base/hash/hash.h"
  #include "base/logging.h"
  #include "base/numerics/checked_math.h"
  #include "gpu/command_buffer/client/gles2_interface.h"
@@ -48,7 +67,7 @@ diff --git a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
  #include "third_party/blink/renderer/platform/graphics/accelerated_static_bitmap_image.h"
  #include "third_party/blink/renderer/platform/graphics/graphics_context.h"
  #include "third_party/blink/renderer/platform/graphics/image_observer.h"
-@@ -120,154 +125,91 @@
+@@ -120,154 +124,129 @@
                          ToSkiaRectConstraint(draw_options.clamping_mode));
  }
  
@@ -60,9 +79,6 @@ diff --git a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
  
 -void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkImageInfo& info) {
 -  auto w = info.width(), h = info.height();
--
--  // skip tiny images; info.width()/height() can also be 0
--  if ((w < 8) || (h < 8)) {
 +// splitmix64 (Sebastiano Vigna, public domain): a fixed stream, so the noise
 +// is a pure function of its starting state.
 +uint64_t CuttleNextNoise(uint64_t& state) {
@@ -72,25 +88,64 @@ diff --git a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
 +  return z ^ (z >> 31);
 +}
 +
++// The pixel as far as the noise may look at it: alpha always, colour only at
++// alpha 255. A first accelerated readback unpremultiplies on the GPU and can
++// round a translucent pixel's colour 1 apart from later CPU reads; it cannot
++// move alpha, and at alpha 255 unpremultiplying is exact.
++uint32_t CuttleStablePixel(base::span<const uint8_t> px,
++                           size_t at,
++                           size_t red) {
++  const uint8_t alpha = px[at + 3];
++  if (alpha != UINT8_MAX) {
++    return alpha;
++  }
++  return 0xFF000000u | uint32_t{px[at + red]} << 16 |
++         uint32_t{px[at + 1]} << 8 | uint32_t{px[at + 2 - red]};
++}
++
++// FNV-1a over the stable view, one word per pixel and in RGBA order whatever
++// the layout, so the rounding above cannot re-key the noise.
++uint64_t CuttleStableHash(base::span<const uint8_t> px,
++                          size_t row_bytes,
++                          size_t w,
++                          size_t h,
++                          size_t red) {
++  uint64_t hash = 0xCBF29CE484222325ULL ^ (uint64_t{w} << 32 | h);
++  for (size_t y = 0; y < h; ++y) {
++    for (size_t x = 0; x < w; ++x) {
++      hash ^= CuttleStablePixel(px, y * row_bytes + x * 4, red);
++      hash *= 0x100000001B3ULL;
++    }
++  }
++  return hash;
++}
+ 
+-  // skip tiny images; info.width()/height() can also be 0
+-  if ((w < 8) || (h < 8)) {
 +// Noise on a transparent or flat pixel is what a clearRect or solid-fill
-+// readback exposes, so only visible pixels on an edge qualify.
++// readback exposes, so only visible pixels on an edge qualify. Edges are
++// judged on the stable view, so every read picks the same pixels.
 +bool CuttleNoiseEligible(base::span<const uint8_t> px,
 +                         size_t row_bytes,
-+                         size_t at) {
++                         size_t at,
++                         size_t red) {
 +  if (px[at + 3] == 0) {
 +    return false;
 +  }
++  const uint32_t self = CuttleStablePixel(px, at, red);
 +  const auto same = [&](size_t other) {
-+    return px[other] == px[at] && px[other + 1] == px[at + 1] &&
-+           px[other + 2] == px[at + 2] && px[other + 3] == px[at + 3];
++    return CuttleStablePixel(px, other, red) == self;
 +  };
 +  return !(same(at - 4) && same(at + 4) && same(at - row_bytes) &&
 +           same(at + row_bytes));
 +}
 +
++// Bromite's macro capped only from 254 up, so 252 or 253 plus a delta of up to
++// 4 wrapped past 255 to near black. Move by the delta in whichever direction
++// stays in range.
 +uint8_t CuttleShuffleComponent(uint8_t color, uint8_t delta) {
-+  return static_cast<uint8_t>(color >= UINT8_MAX - 1 ? UINT8_MAX - 1 - delta
-+                                                    : color + delta);
++  return static_cast<uint8_t>(color > UINT8_MAX - delta ? color - delta
++                                                        : color + delta);
 +}
 +
 +}  // namespace
@@ -101,9 +156,8 @@ diff --git a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
 +                                                   const SkImageInfo& info) {
 +  // --fingerprint-noise=false turns canvas noise off with the audio and
 +  // WebGL noise, whatever the canvas runtime flags say.
-+  static const bool kNoiseEnabled = cuttle::seed::NoiseEnabled();
 +  const int w = info.width(), h = info.height();
-+  if (!kNoiseEnabled || w < 8 || h < 8) {
++  if (!cuttle::seed::NoiseEnabled() || w < 8 || h < 8) {
      return;
    }
 -
@@ -158,13 +212,21 @@ diff --git a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
 -
 -         *pixel = SkColorSetARGB(a, r, g, b);
 -      }
+-      break;
+-      case kGray_8_SkColorType:
+-      {
+-         auto *pixel = writable_addr(uint8_t, addr, fRowBytes, x, y);
+-         *pixel = shuffleComponent(*pixel, UINT8_MAX-1, shuffleB);
+-      }
 +  const size_t row_bytes = info.minRowBytes();
 +  // SAFETY: every caller passes a buffer laid out as `info` with minRowBytes.
 +  const base::span<uint8_t> px = UNSAFE_BUFFERS(
 +      base::span(static_cast<uint8_t*>(const_cast<void*>(addr)),
 +                 info.computeByteSize(row_bytes)));
 +  static const uint64_t kSeedKey = cuttle::seed::Hash("canvas.image-data");
-+  uint64_t state = kSeedKey ^ base::FastHash(px);
++  uint64_t state =
++      kSeedKey ^ CuttleStableHash(px, row_bytes, static_cast<size_t>(w),
++                                  static_cast<size_t>(h), red);
 +
 +  // Bromite's pixel count and deltas; positions are drawn uniformly instead of
 +  // by bisection so an ineligible pick can be redrawn, at a bounded cost.
@@ -176,7 +238,7 @@ diff --git a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
 +      const size_t y =
 +          1 + CuttleNextNoise(state) % static_cast<uint64_t>(h - 2);
 +      const size_t at = y * row_bytes + x * 4;
-+      if (!CuttleNoiseEligible(px, row_bytes, at)) {
++      if (!CuttleNoiseEligible(px, row_bytes, at, red)) {
 +        continue;
 +      }
 +      const uint8_t delta_r = static_cast<uint8_t>(CuttleNextNoise(state) % 5);
@@ -186,12 +248,6 @@ diff --git a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
 +      px[at + 1] = CuttleShuffleComponent(px[at + 1], delta_g);
 +      px[at + blue] = CuttleShuffleComponent(px[at + blue], delta_b);
        break;
--      case kGray_8_SkColorType:
--      {
--         auto *pixel = writable_addr(uint8_t, addr, fRowBytes, x, y);
--         *pixel = shuffleComponent(*pixel, UINT8_MAX-1, shuffleB);
--      }
--      break;
 -      case kRGB_565_SkColorType:
 -      {
 -         auto *pixel = writable_addr(uint16_t, addr, fRowBytes, x, y);
@@ -303,7 +359,14 @@ diff --git a/third_party/blink/renderer/platform/image-encoders/image_encoder.h 
 diff --git a/third_party/blink/renderer/platform/image-encoders/image_encoder.cc b/third_party/blink/renderer/platform/image-encoders/image_encoder.cc
 --- a/third_party/blink/renderer/platform/image-encoders/image_encoder.cc
 +++ b/third_party/blink/renderer/platform/image-encoders/image_encoder.cc
-@@ -19,6 +19,39 @@
+@@ -13,12 +13,47 @@
+ #include <stdio.h>  // Needed by jpeglib.h
+ 
+ #include "jpeglib.h"  // for JPEG_MAX_DIMENSION
++#include "third_party/blink/common/cuttle_seed.h"
+ #include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ #include "third_party/libwebp/src/src/webp/encode.h"  // for WEBP_MAX_DIMENSION
  
  namespace blink {
  
@@ -314,7 +377,8 @@ diff --git a/third_party/blink/renderer/platform/image-encoders/image_encoder.cc
 +// opaque), so toDataURL, toBlob and convertToBlob key the noise on the same
 +// bytes whatever layout each of them was handed.
 +bool CuttleNoisedCopy(const SkPixmap& src, SkBitmap& copy) {
-+  if (!RuntimeEnabledFeatures::FingerprintingCanvasImageDataNoiseEnabled()) {
++  if (!RuntimeEnabledFeatures::FingerprintingCanvasImageDataNoiseEnabled() ||
++      !cuttle::seed::NoiseEnabled()) {
 +    return false;
 +  }
 +  // Under 8x8 the noise is a no-op, so skip the copy.
@@ -343,7 +407,7 @@ diff --git a/third_party/blink/renderer/platform/image-encoders/image_encoder.cc
  bool ImageEncoder::Encode(Vector<unsigned char>* dst,
                            const SkPixmap& src,
                            const SkJpegEncoder::Options& options) {
-@@ -46,10 +79,9 @@
+@@ -46,10 +81,9 @@
                            const SkPixmap& src,
                            ImageEncodingMimeType mime_type,
                            double quality) {
@@ -357,7 +421,7 @@ diff --git a/third_party/blink/renderer/platform/image-encoders/image_encoder.cc
    switch (mime_type) {
      case kMimeTypeJpeg: {
        SkJpegEncoder::Options options;
-@@ -58,14 +90,14 @@
+@@ -58,14 +92,14 @@
        if (options.fQuality == 100) {
          options.fDownsample = SkJpegEncoder::Downsample::k444;
        }
@@ -375,7 +439,7 @@ diff --git a/third_party/blink/renderer/platform/image-encoders/image_encoder.cc
      }
    }
  }
-@@ -75,8 +107,14 @@
+@@ -75,8 +109,14 @@
      const SkPixmap& src,
      const SkJpegEncoder::Options& options) {
    std::unique_ptr<ImageEncoder> image_encoder(new ImageEncoder(dst));
@@ -391,7 +455,7 @@ diff --git a/third_party/blink/renderer/platform/image-encoders/image_encoder.cc
    if (!image_encoder->encoder_) {
      return nullptr;
    }
-@@ -89,9 +127,13 @@
+@@ -89,9 +129,13 @@
      const SkPixmap& src,
      SkPngRustEncoder::CompressionLevel compression_level) {
    std::unique_ptr<ImageEncoder> image_encoder(new ImageEncoder(dst));
@@ -409,31 +473,75 @@ diff --git a/third_party/blink/renderer/platform/image-encoders/image_encoder.cc
 diff --git a/third_party/blink/renderer/platform/graphics/mailbox_texture_backing.cc b/third_party/blink/renderer/platform/graphics/mailbox_texture_backing.cc
 --- a/third_party/blink/renderer/platform/graphics/mailbox_texture_backing.cc
 +++ b/third_party/blink/renderer/platform/graphics/mailbox_texture_backing.cc
-@@ -4,17 +4,31 @@
+@@ -4,17 +4,75 @@
  
  #include "third_party/blink/renderer/platform/graphics/mailbox_texture_backing.h"
  
-+#include "base/command_line.h"
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstdint>
++#include <limits>
++
++#include "base/containers/span.h"
  #include "cc/paint/texture_backing.h"
  #include "components/viz/common/gpu/raster_context_provider.h"
-+#include "third_party/blink/common/cuttle_fingerprint_switches.h"
++#include "third_party/blink/common/cuttle_seed.h"
  #include "third_party/blink/renderer/platform/graphics/accelerated_static_bitmap_image.h"
  #include "third_party/blink/renderer/platform/graphics/mailbox_ref.h"
  #include "third_party/blink/renderer/platform/graphics/skia/skia_utils.h"
  #include "third_party/blink/renderer/platform/graphics/web_graphics_context_3d_provider_wrapper.h"
 +#include "third_party/skia/include/core/SkBitmap.h"
  #include "third_party/skia/include/core/SkImage.h"
++#include "third_party/skia/include/core/SkPixmap.h"
  #include "ui/gfx/geometry/skia_conversions.h"
++#include "ui/gfx/skia_span_util.h"
  
  namespace blink {
  
 +namespace {
 +
-+bool CuttlePersonaIsMacOS() {
-+  static const bool is_mac =
-+      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
-+          cuttle::switches::kFingerprintPlatform) == "macos";
-+  return is_mac;
++// cuttle-stealth #55: 1/alpha as Graphite's unpremultiply shader gets it on
++// Apple silicon - the nearest float, except one ulp above it for these alphas
++// (measured on real Mac Chrome 158).
++const std::array<float, 256>& CuttleGraphiteInverseAlpha() {
++  static const std::array<float, 256> kInverse = [] {
++    std::array<float, 256> inverse{};
++    for (size_t alpha = 0; alpha < inverse.size(); ++alpha) {
++      inverse[alpha] =
++          1.0f / std::max(static_cast<float>(alpha) / 255.0f, 0.0001f);
++    }
++    constexpr std::array<uint8_t, 11> kRoundedUp = {
++        14, 28, 56, 112, 126, 174, 206, 218, 224, 246, 252};
++    for (const uint8_t alpha : kRoundedUp) {
++      inverse[alpha] = std::nextafter(inverse[alpha],
++                                      std::numeric_limits<float>::infinity());
++    }
++    return inverse;
++  }();
++  return kInverse;
++}
++
++// Graphite's shader in float32: colour times 1/alpha, rounded to 8 bits. Skia's
++// CPU conversion rounds some exact .5 values the other way, and that is all a
++// later read on the CPU differs by.
++void CuttleGraphiteUnpremultiply(const SkPixmap& pixmap) {
++  const std::array<float, 256>& inverse = CuttleGraphiteInverseAlpha();
++  const base::span<uint8_t> px = gfx::SkPixmapToWritableSpan(pixmap);
++  const size_t row_bytes = pixmap.rowBytes();
++  const size_t width_bytes = static_cast<size_t>(pixmap.width()) * 4;
++  for (size_t y = 0; y < static_cast<size_t>(pixmap.height()); ++y) {
++    const base::span<uint8_t> row = px.subspan(y * row_bytes, width_bytes);
++    for (size_t at = 0; at < row.size(); at += 4) {
++      const float inverse_alpha = inverse[row[at + 3]];
++      for (size_t channel = at; channel < at + 3; ++channel) {
++        const float color = static_cast<float>(row[channel]) / 255.0f;
++        const float unpremul = color * inverse_alpha;
++        row[channel] = static_cast<uint8_t>(
++            std::min(std::lround(double{unpremul} * 255.0), 255L));
++      }
++    }
++  }
 +}
 +
 +}  // namespace
@@ -441,27 +549,35 @@ diff --git a/third_party/blink/renderer/platform/graphics/mailbox_texture_backin
  MailboxTextureBacking::MailboxTextureBacking(
      scoped_refptr<gpu::ClientSharedImage> shared_image,
      scoped_refptr<MailboxRef> mailbox_ref,
-@@ -89,6 +103,24 @@
+@@ -91,6 +149,32 @@
                                         int src_y) {
-   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+   CHECK(thread_checker_.CalledOnValidThread());
    gpu::raster::RasterInterface* ri = context_provider_->RasterInterface();
-+  // cuttle-stealth #55: Ganesh unpremultiplies on the GPU and rounds apart from
-+  // Skia's CPU conversion, so an accelerated canvas's first getImageData or
-+  // toDataURL disagreed with every read after its fallback to CPU. Real Mac
-+  // Chrome (Graphite) converts on the CPU; real Windows (Ganesh) does not.
-+  if (CuttlePersonaIsMacOS() && dst_info.alphaType() == kUnpremul_SkAlphaType &&
++  // cuttle-stealth #55: real Mac Chrome's Graphite unpremultiplies a read of
++  // 64x64 pixels or more in a shader that rounds unlike the container's Ganesh,
++  // and a smaller one on the CPU, so the macOS persona converts here as
++  // Graphite would. Real Windows Chrome runs Ganesh, so that persona does not.
++  if (cuttle::seed::GetPersona() == cuttle::seed::Persona::kMacOS &&
++      dst_info.alphaType() == kUnpremul_SkAlphaType &&
 +      sk_image_info_.alphaType() == kPremul_SkAlphaType) {
 +    SkBitmap premul;
 +    if (!premul.tryAllocPixels(dst_info.makeAlphaType(kPremul_SkAlphaType))) {
 +      return false;
 +    }
-+    // Zeroed so a read past the source can never expose stale memory.
-+    premul.eraseColor(SK_ColorTRANSPARENT);
-+    return ri->ReadbackImagePixels(
-+               GetMailbox(), shared_image_->size(), premul.info(),
-+               static_cast<GLuint>(premul.rowBytes()), src_x, src_y,
-+               /*plane_index=*/0, premul.getPixels()) &&
-+           premul.pixmap().readPixels(dst_info, dst_pixels, dst_row_bytes);
++    if (!ri->ReadbackImagePixels(
++            GetMailbox(), shared_image_->size(), premul.info(),
++            static_cast<GLuint>(premul.rowBytes()), src_x, src_y,
++            /*plane_index=*/0, premul.getPixels())) {
++      return false;
++    }
++    if (dst_info.dimensions().area() < 64 * 64 ||
++        (dst_info.colorType() != kRGBA_8888_SkColorType &&
++         dst_info.colorType() != kBGRA_8888_SkColorType)) {
++      return premul.pixmap().readPixels(dst_info, dst_pixels, dst_row_bytes);
++    }
++    CuttleGraphiteUnpremultiply(premul.pixmap());
++    return SkPixmap(dst_info, premul.getPixels(), premul.rowBytes())
++        .readPixels(dst_info, dst_pixels, dst_row_bytes);
 +  }
    return ri->ReadbackImagePixels(GetMailbox(), shared_image_->size(), dst_info,
                                   static_cast<GLuint>(dst_row_bytes), src_x,

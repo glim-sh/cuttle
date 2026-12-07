@@ -754,6 +754,12 @@ may simply not apply here. Measure `Intl.DateTimeFormat().resolvedOptions().loca
 fresh non-English seed with the CDP pin removed before writing any C++ - if `--lang` already
 does the job, the pin is redundant today and the fix is a deletion.
 
+**Resolved for the 158 build (2026-12).** `--lang` does nothing on Linux: Chrome takes its UI
+locale, which becomes ICU's default, only from `LANGUAGE`/`LC_ALL`/`LC_MESSAGES`/`LANG`. The
+daemon now sets `LANGUAGE` and `LANG` (and `TZ`) at spawn, the CDP pin is deleted and `--lang`
+is no longer passed, so no engine patch was needed. See
+[the decision](../knowledge/decisions/persona-locale-and-zone-come-from-the-environment.md).
+
 ---
 
 ## 9. Watch list

@@ -4,7 +4,6 @@
     "--no-default-browser-check",
     "--disable-dev-shm-usage",
     "--disable-extensions",
-    "--disable-popup-blocking",
     "--disable-background-networking",
     "--metrics-recording-only",
     "--ignore-gpu-blocklist",
@@ -13,7 +12,6 @@
     "--disable-background-timer-throttling",
     "--disable-back-forward-cache"
   ],
-  "exit_ip_stub": "203.0.113.7",
   "country_locale_map": {
     "US": "en-US",
     "GB": "en-GB",
@@ -285,8 +283,8 @@
         "--fingerprint-platform=windows",
         "--fingerprint-platform-version=19.0.0",
         "--fingerprint-brand=Chrome",
-        "--fingerprint-brand-version=156.0.8078.47",
-        "--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36",
+        "--fingerprint-brand-version=158.0.8127.107",
+        "--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
         "--fingerprinting-canvas-image-data-noise",
         "--blink-settings=availablePointerTypes=4,availableHoverTypes=2,primaryPointerType=4,primaryHoverType=2,preferredColorScheme=0",
         "--use-fake-device-for-media-stream",
@@ -304,8 +302,8 @@
         "--fingerprint-platform=windows",
         "--fingerprint-platform-version=19.0.0",
         "--fingerprint-brand=Chrome",
-        "--fingerprint-brand-version=156.0.8078.47",
-        "--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36",
+        "--fingerprint-brand-version=158.0.8127.107",
+        "--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
         "--fingerprinting-canvas-image-data-noise",
         "--blink-settings=availablePointerTypes=4,availableHoverTypes=2,primaryPointerType=4,primaryHoverType=2,preferredColorScheme=0",
         "--use-fake-device-for-media-stream",
@@ -323,8 +321,8 @@
         "--fingerprint-platform=windows",
         "--fingerprint-platform-version=19.0.0",
         "--fingerprint-brand=Chrome",
-        "--fingerprint-brand-version=156.0.8078.47",
-        "--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36",
+        "--fingerprint-brand-version=158.0.8127.107",
+        "--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
         "--fingerprinting-canvas-image-data-noise",
         "--blink-settings=availablePointerTypes=4,availableHoverTypes=2,primaryPointerType=4,primaryHoverType=2,preferredColorScheme=0",
         "--use-fake-device-for-media-stream",
@@ -343,8 +341,8 @@
         "--fingerprint-platform=windows",
         "--fingerprint-platform-version=19.0.0",
         "--fingerprint-brand=Chrome",
-        "--fingerprint-brand-version=156.0.8078.47",
-        "--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36",
+        "--fingerprint-brand-version=158.0.8127.107",
+        "--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
         "--fingerprinting-canvas-image-data-noise",
         "--blink-settings=availablePointerTypes=4,availableHoverTypes=2,primaryPointerType=4,primaryHoverType=2,preferredColorScheme=0",
         "--use-fake-device-for-media-stream",
@@ -363,8 +361,8 @@
         "--fingerprint-platform=windows",
         "--fingerprint-platform-version=19.0.0",
         "--fingerprint-brand=Chrome",
-        "--fingerprint-brand-version=156.0.8078.47",
-        "--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36",
+        "--fingerprint-brand-version=158.0.8127.107",
+        "--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
         "--fingerprinting-canvas-image-data-noise",
         "--blink-settings=availablePointerTypes=4,availableHoverTypes=2,primaryPointerType=4,primaryHoverType=2,preferredColorScheme=0",
         "--use-fake-device-for-media-stream",
@@ -383,8 +381,8 @@
         "--fingerprint-platform=macos",
         "--fingerprint-platform-version=26.7.0",
         "--fingerprint-brand=Chrome",
-        "--fingerprint-brand-version=156.0.8078.47",
-        "--user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36",
+        "--fingerprint-brand-version=158.0.8127.107",
+        "--user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
         "--fingerprinting-canvas-image-data-noise",
         "--blink-settings=availablePointerTypes=4,availableHoverTypes=2,primaryPointerType=4,primaryHoverType=2,preferredColorScheme=0",
         "--use-fake-device-for-media-stream",
@@ -401,8 +399,8 @@
         "--fingerprint-platform=macos",
         "--fingerprint-platform-version=26.7.0",
         "--fingerprint-brand=Chrome",
-        "--fingerprint-brand-version=156.0.8078.47",
-        "--user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36",
+        "--fingerprint-brand-version=158.0.8127.107",
+        "--user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
         "--fingerprinting-canvas-image-data-noise",
         "--blink-settings=availablePointerTypes=4,availableHoverTypes=2,primaryPointerType=4,primaryHoverType=2,preferredColorScheme=0",
         "--use-fake-device-for-media-stream",
@@ -419,8 +417,8 @@
         "--fingerprint-platform=macos",
         "--fingerprint-platform-version=26.7.0",
         "--fingerprint-brand=Chrome",
-        "--fingerprint-brand-version=156.0.8078.47",
-        "--user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36",
+        "--fingerprint-brand-version=158.0.8127.107",
+        "--user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
         "--fingerprinting-canvas-image-data-noise",
         "--blink-settings=availablePointerTypes=4,availableHoverTypes=2,primaryPointerType=4,primaryHoverType=2,preferredColorScheme=0",
         "--use-fake-device-for-media-stream",
@@ -438,8 +436,8 @@
         "--fingerprint-platform=macos",
         "--fingerprint-platform-version=26.7.0",
         "--fingerprint-brand=Chrome",
-        "--fingerprint-brand-version=156.0.8078.47",
-        "--user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36",
+        "--fingerprint-brand-version=158.0.8127.107",
+        "--user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
         "--fingerprinting-canvas-image-data-noise",
         "--blink-settings=availablePointerTypes=4,availableHoverTypes=2,primaryPointerType=4,primaryHoverType=2,preferredColorScheme=0",
         "--use-fake-device-for-media-stream",
@@ -457,8 +455,8 @@
         "--fingerprint-platform=macos",
         "--fingerprint-platform-version=26.7.0",
         "--fingerprint-brand=Chrome",
-        "--fingerprint-brand-version=156.0.8078.47",
-        "--user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36",
+        "--fingerprint-brand-version=158.0.8127.107",
+        "--user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
         "--fingerprinting-canvas-image-data-noise",
         "--blink-settings=availablePointerTypes=4,availableHoverTypes=2,primaryPointerType=4,primaryHoverType=2,preferredColorScheme=0",
         "--use-fake-device-for-media-stream",
@@ -731,8 +729,6 @@
         "--fingerprint=1",
         "--no-sandbox"
       ],
-      "proxy": "http://proxy.example:8080",
-      "exit_ip": "203.0.113.7",
       "output": [
         "--fingerprint=1",
         "--no-sandbox"
@@ -742,39 +738,26 @@
       "input_args": [
         "--fingerprint-webrtc-ip=auto"
       ],
-      "proxy": "http://proxy.example:8080",
-      "exit_ip": "203.0.113.7",
       "output": [
-        "--fingerprint-webrtc-ip=203.0.113.7"
+        "--fingerprint-webrtc-ip"
       ]
-    },
-    {
-      "input_args": [
-        "--fingerprint-webrtc-ip=auto"
-      ],
-      "proxy": "socks5://proxy.example:1080",
-      "exit_ip": "203.0.113.7",
-      "output": [
-        "--fingerprint-webrtc-ip=203.0.113.7"
-      ]
-    },
-    {
-      "input_args": [
-        "--fingerprint-webrtc-ip=auto"
-      ],
-      "proxy": null,
-      "exit_ip": "203.0.113.7",
-      "output": []
     },
     {
       "input_args": [
         "--x",
         "--fingerprint-webrtc-ip=auto"
       ],
-      "proxy": "http://proxy.example:8080",
-      "exit_ip": null,
       "output": [
-        "--x"
+        "--x",
+        "--fingerprint-webrtc-ip"
+      ]
+    },
+    {
+      "input_args": [
+        "--fingerprint-webrtc-ip=203.0.113.7"
+      ],
+      "output": [
+        "--fingerprint-webrtc-ip=203.0.113.7"
       ]
     }
   ],
@@ -823,7 +806,6 @@
         "--test-type",
         "--fingerprint=55555",
         "--fingerprint-platform=windows",
-        "--lang=de-DE",
         "--fingerprint-locale=de-DE"
       ]
     },
@@ -840,7 +822,6 @@
       "output": [
         "--foo=bar",
         "--fingerprint-timezone=UTC",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -942,7 +923,8 @@
         "--no-sandbox",
         "--test-type",
         "--fingerprint=55555",
-        "--fingerprint-platform=windows"
+        "--fingerprint-platform=windows",
+        "--fingerprint-webrtc-ip"
       ]
     },
     {
@@ -957,7 +939,6 @@
         "--fingerprint=55555",
         "--fingerprint-platform=windows",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -972,8 +953,8 @@
         "--test-type",
         "--fingerprint=55555",
         "--fingerprint-platform=windows",
+        "--fingerprint-webrtc-ip",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1003,7 +984,7 @@
         "--fingerprint=55555",
         "--fingerprint-platform=windows",
         "--proxy-server=http://proxy.example:8080",
-        "--fingerprint-webrtc-ip=203.0.113.7"
+        "--fingerprint-webrtc-ip"
       ]
     },
     {
@@ -1019,7 +1000,6 @@
         "--fingerprint-platform=windows",
         "--proxy-server=http://proxy.example:8080",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1035,9 +1015,8 @@
         "--fingerprint=55555",
         "--fingerprint-platform=windows",
         "--proxy-server=http://proxy.example:8080",
-        "--fingerprint-webrtc-ip=203.0.113.7",
+        "--fingerprint-webrtc-ip",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1067,7 +1046,7 @@
         "--fingerprint=55555",
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://proxy.example:1080",
-        "--fingerprint-webrtc-ip=203.0.113.7"
+        "--fingerprint-webrtc-ip"
       ]
     },
     {
@@ -1083,7 +1062,6 @@
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://proxy.example:1080",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1099,9 +1077,8 @@
         "--fingerprint=55555",
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://proxy.example:1080",
-        "--fingerprint-webrtc-ip=203.0.113.7",
+        "--fingerprint-webrtc-ip",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1131,7 +1108,7 @@
         "--fingerprint=55555",
         "--fingerprint-platform=windows",
         "--proxy-server=http://proxy.example:8080",
-        "--fingerprint-webrtc-ip=203.0.113.7"
+        "--fingerprint-webrtc-ip"
       ]
     },
     {
@@ -1147,7 +1124,6 @@
         "--fingerprint-platform=windows",
         "--proxy-server=http://proxy.example:8080",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1163,9 +1139,8 @@
         "--fingerprint=55555",
         "--fingerprint-platform=windows",
         "--proxy-server=http://proxy.example:8080",
-        "--fingerprint-webrtc-ip=203.0.113.7",
+        "--fingerprint-webrtc-ip",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1195,7 +1170,7 @@
         "--fingerprint=55555",
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://user:p%40ss@proxy.example:1080",
-        "--fingerprint-webrtc-ip=203.0.113.7"
+        "--fingerprint-webrtc-ip"
       ]
     },
     {
@@ -1211,7 +1186,6 @@
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://user:p%40ss@proxy.example:1080",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1227,9 +1201,8 @@
         "--fingerprint=55555",
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://user:p%40ss@proxy.example:1080",
-        "--fingerprint-webrtc-ip=203.0.113.7",
+        "--fingerprint-webrtc-ip",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1259,7 +1232,7 @@
         "--fingerprint=55555",
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://user:p%40ss%3Dword@proxy.example:1080",
-        "--fingerprint-webrtc-ip=203.0.113.7"
+        "--fingerprint-webrtc-ip"
       ]
     },
     {
@@ -1275,7 +1248,6 @@
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://user:p%40ss%3Dword@proxy.example:1080",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1291,9 +1263,8 @@
         "--fingerprint=55555",
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://user:p%40ss%3Dword@proxy.example:1080",
-        "--fingerprint-webrtc-ip=203.0.113.7",
+        "--fingerprint-webrtc-ip",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1320,7 +1291,8 @@
         "--no-sandbox",
         "--test-type",
         "--fingerprint=12345",
-        "--fingerprint-platform=windows"
+        "--fingerprint-platform=windows",
+        "--fingerprint-webrtc-ip"
       ]
     },
     {
@@ -1335,7 +1307,6 @@
         "--fingerprint=12345",
         "--fingerprint-platform=windows",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1350,8 +1321,8 @@
         "--test-type",
         "--fingerprint=12345",
         "--fingerprint-platform=windows",
+        "--fingerprint-webrtc-ip",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1381,7 +1352,7 @@
         "--fingerprint=12345",
         "--fingerprint-platform=windows",
         "--proxy-server=http://proxy.example:8080",
-        "--fingerprint-webrtc-ip=203.0.113.7"
+        "--fingerprint-webrtc-ip"
       ]
     },
     {
@@ -1397,7 +1368,6 @@
         "--fingerprint-platform=windows",
         "--proxy-server=http://proxy.example:8080",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1413,9 +1383,8 @@
         "--fingerprint=12345",
         "--fingerprint-platform=windows",
         "--proxy-server=http://proxy.example:8080",
-        "--fingerprint-webrtc-ip=203.0.113.7",
+        "--fingerprint-webrtc-ip",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1445,7 +1414,7 @@
         "--fingerprint=12345",
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://proxy.example:1080",
-        "--fingerprint-webrtc-ip=203.0.113.7"
+        "--fingerprint-webrtc-ip"
       ]
     },
     {
@@ -1461,7 +1430,6 @@
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://proxy.example:1080",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1477,9 +1445,8 @@
         "--fingerprint=12345",
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://proxy.example:1080",
-        "--fingerprint-webrtc-ip=203.0.113.7",
+        "--fingerprint-webrtc-ip",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1509,7 +1476,7 @@
         "--fingerprint=12345",
         "--fingerprint-platform=windows",
         "--proxy-server=http://proxy.example:8080",
-        "--fingerprint-webrtc-ip=203.0.113.7"
+        "--fingerprint-webrtc-ip"
       ]
     },
     {
@@ -1525,7 +1492,6 @@
         "--fingerprint-platform=windows",
         "--proxy-server=http://proxy.example:8080",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1541,9 +1507,8 @@
         "--fingerprint=12345",
         "--fingerprint-platform=windows",
         "--proxy-server=http://proxy.example:8080",
-        "--fingerprint-webrtc-ip=203.0.113.7",
+        "--fingerprint-webrtc-ip",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1573,7 +1538,7 @@
         "--fingerprint=12345",
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://user:p%40ss@proxy.example:1080",
-        "--fingerprint-webrtc-ip=203.0.113.7"
+        "--fingerprint-webrtc-ip"
       ]
     },
     {
@@ -1589,7 +1554,6 @@
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://user:p%40ss@proxy.example:1080",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1605,9 +1569,8 @@
         "--fingerprint=12345",
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://user:p%40ss@proxy.example:1080",
-        "--fingerprint-webrtc-ip=203.0.113.7",
+        "--fingerprint-webrtc-ip",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1637,7 +1600,7 @@
         "--fingerprint=12345",
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://user:p%40ss%3Dword@proxy.example:1080",
-        "--fingerprint-webrtc-ip=203.0.113.7"
+        "--fingerprint-webrtc-ip"
       ]
     },
     {
@@ -1653,7 +1616,6 @@
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://user:p%40ss%3Dword@proxy.example:1080",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1669,9 +1631,8 @@
         "--fingerprint=12345",
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://user:p%40ss%3Dword@proxy.example:1080",
-        "--fingerprint-webrtc-ip=203.0.113.7",
+        "--fingerprint-webrtc-ip",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     }

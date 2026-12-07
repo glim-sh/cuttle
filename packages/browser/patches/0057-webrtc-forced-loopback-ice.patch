@@ -1,0 +1,414 @@
+# cuttle stealth-chromium patch #57 - loopback ICE and stream TURN in forced mode.
+#
+# Source: chromium 158.0.8127.107 (ungoogled-chromium applied)
+#   third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
+#   third_party/blink/renderer/platform/p2p/ipc_socket_factory.{h,cc}
+#   third_party/webrtc/p2p/base/port_allocator.h
+#   third_party/webrtc/p2p/client/basic_port_allocator.cc
+#
+# The third_party/webrtc paths are inside a nested git repo (a gitlink of
+# build/src); `git apply` run from build/src handles them.
+#
+# Derived from Clearcote's 100-webrtc-leak (BSD-3 notice below).
+# --fingerprint-webrtc-ip enables forced mode by presence. With ordinary host
+# gathering the page sees a UDP host candidate named <uuid>.local. STUN,
+# TURN over UDP and ICE-TCP are disabled. A successful TURN allocation over
+# TCP or TLS adds a relay candidate at the server's allocated address.
+# Relay-only gathering exposes only those allocations and can return none.
+# The switch value is unused.
+#
+# TURN keeps Chromium's proxy-resolving TCP client. After WebRTC fails a
+# hostname lookup, the client dials by name using the browser's proxy rules.
+# With an HTTP CONNECT or SOCKS5 proxy selected, the proxy resolves the name.
+#
+# A frame's peer connections share one socket factory. Its UDP sockets bind
+# only to IPv4 loopback, and may send only to its own currently open UDP
+# endpoints. ICE looks up its own candidate name and port in memory; no DNS
+# or multicast request leaves the renderer. The allocator strips the numeric
+# address on signaling and in stats, retaining it internally for ICE pairing.
+# Local network access permissions continue to apply.
+#
+# --fingerprint-webrtc-no-local-dns alone makes WebRTC hostname lookups fail
+# without changing ICE gathering or the proxy's resolution of TURN hostnames.
+#
+# Copyright (c) 2026, Clearcote Labs and the Clearcote contributors
+#
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions are met:
+#
+# 1. Redistributions of source code must retain the above copyright notice, this
+#    list of conditions and the following disclaimer.
+#
+# 2. Redistributions in binary form must reproduce the above copyright notice,
+#    this list of conditions and the following disclaimer in the documentation
+#    and/or other materials provided with the distribution.
+#
+# 3. Neither the name of the copyright holder nor the names of its
+#    contributors may be used to endorse or promote products derived from
+#    this software without specific prior written permission.
+#
+# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+# AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+# DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+# FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+# DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+# SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+# CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+# OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+# OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+diff --git a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
+--- a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
++++ b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
+@@ -15,6 +15,7 @@
+ 
+ #include "base/check.h"
+ #include "base/check_op.h"
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
+@@ -51,6 +52,7 @@
+ #include "services/network/public/cpp/ip_address_space_util.h"
+ #include "services/network/public/mojom/ip_address_space.mojom-shared.h"
+ #include "third_party/abseil-cpp/absl/functional/any_invocable.h"
++#include "third_party/blink/common/cuttle_fingerprint_switches.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/common/peerconnection/webrtc_ip_handling_policy.h"
+ #include "third_party/blink/public/mojom/peerconnection/webrtc_ip_handling_policy.mojom-blink.h"
+@@ -1125,6 +1127,14 @@
+     }
+   }
+ 
++  const bool local_ice = base::CommandLine::ForCurrentProcess()->HasSwitch(
++      cuttle::switches::kFingerprintWebrtcIp);
++  if (local_ice) {
++    port_config.enable_multiple_routes = false;
++    port_config.enable_nonproxied_udp = true;
++    port_config.enable_default_local_candidate = true;
++  }
++
+   std::unique_ptr<webrtc::NetworkManager> network_manager;
+   if (port_config.enable_multiple_routes) {
+     network_manager = std::make_unique<FilteringNetworkManager>(
+@@ -1140,6 +1150,13 @@
+   if (IsValidPortRange(min_port, max_port))
+     port_allocator->SetPortRange(min_port, max_port);
+ 
++  if (local_ice) {
++    port_allocator->set_flags(port_allocator->flags() |
++                              webrtc::PORTALLOCATOR_DISABLE_STUN |
++                              webrtc::PORTALLOCATOR_DISABLE_TCP |
++                              webrtc::PORTALLOCATOR_DISABLE_UDP_RELAY |
++                              webrtc::PORTALLOCATOR_LOCAL_MDNS_NAMES);
++  }
+   return port_allocator;
+ }
+ 
+diff --git a/third_party/blink/renderer/platform/p2p/ipc_socket_factory.cc b/third_party/blink/renderer/platform/p2p/ipc_socket_factory.cc
+--- a/third_party/blink/renderer/platform/p2p/ipc_socket_factory.cc
++++ b/third_party/blink/renderer/platform/p2p/ipc_socket_factory.cc
+@@ -10,7 +10,12 @@
+ #include <array>
+ #include <list>
+ #include <memory>
++#include <optional>
++#include <set>
++#include <string>
++#include <utility>
+ 
++#include "base/command_line.h"
+ #include "base/compiler_specific.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
+@@ -18,12 +23,15 @@
+ #include "base/memory/weak_ptr.h"
+ #include "base/strings/stringprintf.h"
+ #include "base/task/bind_post_task.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "base/threading/thread_checker.h"
+ #include "base/trace_event/trace_event.h"
+ #include "base/unguessable_token.h"
++#include "base/uuid.h"
+ #include "components/webrtc/net_address_utils.h"
+ #include "net/base/ip_address.h"
+ #include "net/base/port_util.h"
++#include "third_party/blink/common/cuttle_fingerprint_switches.h"
+ #include "third_party/blink/public/platform/modules/webrtc/webrtc_logging.h"
+ #include "third_party/blink/renderer/platform/heap/cross_thread_persistent.h"
+ #include "third_party/blink/renderer/platform/p2p/host_address_request.h"
+@@ -35,10 +43,20 @@
+ #include "third_party/blink/renderer/platform/wtf/vector.h"
+ #include "third_party/webrtc/api/async_dns_resolver.h"
+ #include "third_party/webrtc/rtc_base/async_packet_socket.h"
++#include "third_party/webrtc/rtc_base/ip_address.h"
+ #include "third_party/webrtc/rtc_base/network/received_packet.h"
+ 
+ namespace blink {
+ 
++// Peer connections in one execution context share this factory and network
++// thread.
++struct LocalIceEndpoints {
++  const webrtc::IPAddress ip = webrtc::GetLoopbackIP(AF_INET);
++  const std::string hostname =
++      base::Uuid::GenerateRandomV4().AsLowercaseString() + ".local";
++  std::set<int> ports;
++};
++
+ namespace {
+ 
+ const int kDefaultNonSetOptionValue = -1;
+@@ -102,7 +120,8 @@
+ class IpcPacketSocket : public webrtc::AsyncPacketSocket,
+                         public blink::P2PSocketClientDelegate {
+  public:
+-  IpcPacketSocket();
++  explicit IpcPacketSocket(
++      std::shared_ptr<LocalIceEndpoints> local_ice = nullptr);
+   IpcPacketSocket(const IpcPacketSocket&) = delete;
+   IpcPacketSocket& operator=(const IpcPacketSocket&) = delete;
+   ~IpcPacketSocket() override;
+@@ -198,6 +217,8 @@
+ 
+   int DoSetOption(network::P2PSocketOption option, int value);
+ 
++  void ForgetLocalEndpoint();
++  const std::shared_ptr<LocalIceEndpoints> local_ice_;
+   network::P2PSocketType type_;
+ 
+   // Used to verify that a method runs on the thread that created this socket.
+@@ -254,7 +275,8 @@
+ class AsyncDnsAddressResolverImpl : public webrtc::AsyncDnsResolverInterface,
+                                     public webrtc::AsyncDnsResolverResult {
+  public:
+-  explicit AsyncDnsAddressResolverImpl(P2PSocketDispatcher* dispatcher);
++  AsyncDnsAddressResolverImpl(P2PSocketDispatcher* dispatcher,
++                              std::shared_ptr<LocalIceEndpoints> local_ice);
+   ~AsyncDnsAddressResolverImpl() override;
+ 
+   // webrtc::AsyncDnsResolverInterface interface.
+@@ -272,6 +294,8 @@
+  private:
+   virtual void OnAddressResolved(const Vector<net::IPAddress>& addresses);
+ 
++  bool CompleteLocalLookup(std::optional<int> family);
++  const std::shared_ptr<LocalIceEndpoints> local_ice_;
+   scoped_refptr<P2PAsyncAddressResolver> resolver_;
+ 
+   THREAD_CHECKER(thread_checker_);
+@@ -284,8 +308,9 @@
+   base::WeakPtrFactory<AsyncDnsAddressResolverImpl> weak_factory_{this};
+ };
+ 
+-IpcPacketSocket::IpcPacketSocket()
+-    : type_(network::P2P_SOCKET_UDP),
++IpcPacketSocket::IpcPacketSocket(std::shared_ptr<LocalIceEndpoints> local_ice)
++    : local_ice_(std::move(local_ice)),
++      type_(network::P2P_SOCKET_UDP),
+       state_(kIsUninitialized),
+       send_bytes_available_(kDefaultMaximumInFlightBytes),
+       max_in_flight_bytes_(kDefaultMaximumInFlightBytes),
+@@ -449,6 +474,14 @@
+       break;
+   }
+ 
++  if (local_ice_ && (address.ipaddr() != local_ice_->ip ||
++                     !local_ice_->ports.contains(address.port()))) {
++    if (options.last_packet_in_batch) {
++      client_->FlushBatch();
++    }
++    return base::checked_cast<int>(data_size);
++  }
++
+   if (data_size == 0) {
+     NOTREACHED();
+   }
+@@ -503,9 +536,16 @@
+   return base::checked_cast<int>(data_size);
+ }
+ 
++void IpcPacketSocket::ForgetLocalEndpoint() {
++  if (local_ice_ && state_ == kIsOpen) {
++    local_ice_->ports.erase(local_address_.port());
++  }
++}
++
+ int IpcPacketSocket::Close() {
+   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+ 
++  ForgetLocalEndpoint();
+   client_->Close();
+   state_ = kIsClosed;
+ 
+@@ -611,6 +651,12 @@
+     NOTREACHED();
+   }
+ 
++  if (local_ice_) {
++    CHECK(local_address_.ipaddr() == local_ice_->ip);
++    local_ice_->ports.insert(local_address_.port());
++    local_address_.SetIP(local_ice_->hostname);
++    local_address_.SetResolvedIP(local_ice_->ip);
++  }
+   state_ = kIsOpen;
+   TraceSendThrottlingState();
+ 
+@@ -678,6 +724,7 @@
+ 
+ void IpcPacketSocket::OnError() {
+   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
++  ForgetLocalEndpoint();
+   bool was_closed = (state_ == kIsError || state_ == kIsClosed);
+   state_ = kIsError;
+   error_ = ECONNABORTED;
+@@ -712,8 +759,10 @@
+ }
+ 
+ AsyncDnsAddressResolverImpl::AsyncDnsAddressResolverImpl(
+-    P2PSocketDispatcher* dispatcher)
+-    : resolver_(base::MakeRefCounted<P2PAsyncAddressResolver>(dispatcher)) {}
++    P2PSocketDispatcher* dispatcher,
++    std::shared_ptr<LocalIceEndpoints> local_ice)
++    : local_ice_(std::move(local_ice)),
++      resolver_(base::MakeRefCounted<P2PAsyncAddressResolver>(dispatcher)) {}
+ 
+ AsyncDnsAddressResolverImpl::~AsyncDnsAddressResolverImpl() {
+   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+@@ -728,7 +777,9 @@
+   // GetResolvedAddress.
+   addr_ = addr;
+   callback_ = std::move(callback);
+-
++  if (CompleteLocalLookup(std::nullopt)) {
++    return;
++  }
+   resolver_->Start(
+       addr, /*address_family=*/std::nullopt,
+       blink::BindOnce(&AsyncDnsAddressResolverImpl::OnAddressResolved,
+@@ -745,12 +796,36 @@
+   // GetResolvedAddress.
+   addr_ = addr;
+   callback_ = std::move(callback);
++  if (CompleteLocalLookup(address_family)) {
++    return;
++  }
+   resolver_->Start(
+       addr, std::make_optional(address_family),
+       blink::BindOnce(&AsyncDnsAddressResolverImpl::OnAddressResolved,
+                       weak_factory_.GetWeakPtr()));
+ }
+ 
++bool AsyncDnsAddressResolverImpl::CompleteLocalLookup(
++    std::optional<int> family) {
++  static const bool no_local_dns =
++      base::CommandLine::ForCurrentProcess()->HasSwitch(
++          cuttle::switches::kFingerprintWebrtcNoLocalDns);
++  if (!local_ice_ && !no_local_dns) {
++    return false;
++  }
++  Vector<net::IPAddress> addresses;
++  if (local_ice_ && (!family || *family == local_ice_->ip.family()) &&
++      addr_.hostname() == local_ice_->hostname &&
++      local_ice_->ports.contains(addr_.port())) {
++    addresses.push_back(webrtc::RtcIPAddressToNetIPAddress(local_ice_->ip));
++  }
++  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE,
++      blink::BindOnce(&AsyncDnsAddressResolverImpl::OnAddressResolved,
++                      weak_factory_.GetWeakPtr(), std::move(addresses)));
++  return true;
++}
++
+ bool AsyncDnsAddressResolverImpl::GetResolvedAddress(
+     int family,
+     webrtc::SocketAddress* addr) const {
+@@ -796,6 +871,10 @@
+     bool batch_udp_packets)
+     : devtools_token_getter_(std::move(devtools_token_getter)),
+       batch_udp_packets_(batch_udp_packets),
++      local_ice_(base::CommandLine::ForCurrentProcess()->HasSwitch(
++                     cuttle::switches::kFingerprintWebrtcIp)
++                     ? std::make_shared<LocalIceEndpoints>()
++                     : nullptr),
+       socket_dispatcher_(socket_dispatcher),
+       traffic_annotation_(traffic_annotation) {}
+ 
+@@ -807,15 +886,22 @@
+     const webrtc::SocketAddress& local_address,
+     uint16_t min_port,
+     uint16_t max_port) {
++  webrtc::SocketAddress bind_address = local_address;
++  if (local_ice_) {
++    if (local_address.family() != local_ice_->ip.family()) {
++      return nullptr;
++    }
++    bind_address.SetIP(local_ice_->ip);
++  }
+   auto socket_dispatcher = socket_dispatcher_.Lock();
+   DCHECK(socket_dispatcher);
+   auto socket_client =
+       std::make_unique<P2PSocketClientImpl>(batch_udp_packets_);
+-  auto socket = std::make_unique<IpcPacketSocket>();
++  auto socket = std::make_unique<IpcPacketSocket>(local_ice_);
+ 
+   if (!socket->Init(socket_dispatcher, traffic_annotation_,
+                     network::P2P_SOCKET_UDP, std::move(socket_client),
+-                    local_address, min_port, max_port, webrtc::SocketAddress(),
++                    bind_address, min_port, max_port, webrtc::SocketAddress(),
+                     devtools_token_getter_)) {
+     return nullptr;
+   }
+@@ -873,7 +959,8 @@
+ IpcPacketSocketFactory::CreateAsyncDnsResolver() {
+   auto socket_dispatcher = socket_dispatcher_.Lock();
+   DCHECK(socket_dispatcher);
+-  return absl::make_unique<AsyncDnsAddressResolverImpl>(socket_dispatcher);
++  return absl::make_unique<AsyncDnsAddressResolverImpl>(socket_dispatcher,
++                                                        local_ice_);
+ }
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/platform/p2p/ipc_socket_factory.h b/third_party/blink/renderer/platform/p2p/ipc_socket_factory.h
+--- a/third_party/blink/renderer/platform/p2p/ipc_socket_factory.h
++++ b/third_party/blink/renderer/platform/p2p/ipc_socket_factory.h
+@@ -19,6 +19,7 @@
+ 
+ namespace blink {
+ 
++struct LocalIceEndpoints;
+ class P2PSocketDispatcher;
+ 
+ // IpcPacketSocketFactory implements webrtc::PacketSocketFactory
+@@ -65,6 +66,7 @@
+       base::OnceCallback<void(std::optional<base::UnguessableToken>)>)>
+       devtools_token_getter_;
+   const bool batch_udp_packets_;
++  const std::shared_ptr<LocalIceEndpoints> local_ice_;
+ 
+   // `P2PSocketDispatcher` is owned by the main thread, and must be accessed in
+   // a thread-safe way. `this` is indirectly owned by
+diff --git a/third_party/webrtc/p2p/base/port_allocator.h b/third_party/webrtc/p2p/base/port_allocator.h
+--- a/third_party/webrtc/p2p/base/port_allocator.h
++++ b/third_party/webrtc/p2p/base/port_allocator.h
+@@ -94,6 +94,8 @@
+   // Exclude link-local network interfaces
+   // from considertaion after adapter enumeration.
+   PORTALLOCATOR_DISABLE_LINK_LOCAL_NETWORKS = 0x10000,
++  // The socket factory supplies local names without a multicast responder.
++  PORTALLOCATOR_LOCAL_MDNS_NAMES = 0x20000,
+ };
+ 
+ // Defines various reasons that have caused ICE regathering.
+diff --git a/third_party/webrtc/p2p/client/basic_port_allocator.cc b/third_party/webrtc/p2p/client/basic_port_allocator.cc
+--- a/third_party/webrtc/p2p/client/basic_port_allocator.cc
++++ b/third_party/webrtc/p2p/client/basic_port_allocator.cc
+@@ -544,7 +544,8 @@
+ }
+ 
+ bool BasicPortAllocator::MdnsObfuscationEnabled() const {
+-  return network_manager()->GetMdnsResponder() != nullptr;
++  return (flags() & PORTALLOCATOR_LOCAL_MDNS_NAMES) ||
++         network_manager()->GetMdnsResponder() != nullptr;
+ }
+ 
+ bool BasicPortAllocatorSession::CandidatesAllocationDone() const {

@@ -1,7 +1,7 @@
 ---
 type: Finding
 title: Stress-round verdict behind 0.15.0 - pw is the release, jev-browse is experimental
-description: On 2026-09-19 six agent stress runs (opus and sonnet, a signed-in task file and a public one) passed every plain cuttle pw task, most in under a minute, while jev-browse failed 4 of 5 real search-UI chunks; the ranked friction list produced #108-#116, and the round is why 0.15.0 ships pw alone in the skill and demotes jev-browse to a --help pointer.
+description: "On 2026-09-19 six agent stress runs (opus and sonnet, a signed-in task file and a public one) passed every plain cuttle pw task, most in under a minute, while jev-browse failed 4 of 5 real search-UI chunks; the ranked friction list produced #108-#116, and the round is why 0.15.0 ships pw alone in the skill and demotes jev-browse to a --help pointer."
 tags: [stress-test, release, cuttle-pw, jev-browse, skill]
 status: stable
 stale_after: "2027-03-19T00:00:00+00:00"

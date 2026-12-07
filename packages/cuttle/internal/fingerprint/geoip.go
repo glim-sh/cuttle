@@ -93,10 +93,11 @@ type ExitIPFunc func(proxyURL string) (string, error)
 // rest map to the variant a user in that region picks - British English in
 // Europe, US English elsewhere.
 //
-// navigator.language, navigator.languages, Accept-Language and Intl all derive
-// from this one value (clark patch 0005 + acceptLangArg + the CDP locale pin),
-// so they cannot drift apart. An explicitly configured locale is never passed
-// through here - it wins outright.
+// navigator.language, navigator.languages and Accept-Language all carry this
+// one value (clark patch 0005 + acceptLangArg). Intl's default does not: it
+// follows LANGUAGE/LANG at launch, which Chrome matches to a UI locale it ships,
+// as it does a Windows user's (en-AU gives en-GB, de-DE gives de). An explicitly
+// configured locale is never passed through here - it wins outright.
 func EnglishContentLocale(locale string) string {
 	lang, region, ok := strings.Cut(locale, "-")
 	if !ok || lang == "" || region == "" {
@@ -112,7 +113,7 @@ func EnglishContentLocale(locale string) string {
 	return "en-" + region
 }
 
-// chromeEnglishRegions are the English variants in Chrome 154's language list
+// chromeEnglishRegions are the English variants in Chrome 158's language list
 // (kAcceptLanguageList in ui/base/l10n/chromium_language_matcher.cc), less the
 // en-GB-oxendict dictionary variant and the en-XA pseudolocale.
 var chromeEnglishRegions = []string{"AU", "CA", "GB", "IE", "IN", "NZ", "US", "ZA"}
@@ -125,7 +126,7 @@ var europeanRegions = []string{
 	"SK", "UA", "XK",
 }
 
-// GeoResolver resolves timezone/locale/exit-IP from a proxy. All fields are
+// GeoResolver resolves timezone/locale from a proxy's exit IP. All fields are
 // injectable for hermetic testing; the zero value is not usable - construct via
 // [NewGeoResolver].
 type GeoResolver struct {
@@ -144,48 +145,47 @@ func NewGeoResolver() GeoResolver {
 	return GeoResolver{ExitIP: DefaultExitIP, DBPath: ensureGeoIPDB, ResolveHost: resolveProxyHostIP}
 }
 
-// ResolveProxyGeoWithIP returns (timezone, locale, exitIP). When the echo
-// services fail, it falls back to DNS-resolving the proxy hostname (gateway geo)
-// rather than dropping the IP, so WebRTC never leaks the real address behind a
-// proxy. A missing or failed mmdb still returns the exit IP; any lookup failure
-// degrades gracefully rather than erroring.
-func (r GeoResolver) ResolveProxyGeoWithIP(proxyURL string) (string, string, string) {
+// ResolveProxyGeo returns the (timezone, locale) of the proxy's exit IP, or of
+// the machine's own when proxyURL is empty. When the echo services fail, it
+// geolocates the proxy hostname's DNS address instead (gateway geo). Any lookup
+// failure, including a missing mmdb, degrades to empty rather than erroring.
+func (r GeoResolver) ResolveProxyGeo(proxyURL string) (string, string) {
 	if r.ExitIP == nil {
-		return "", "", ""
+		return "", ""
 	}
 	ip, err := r.ExitIP(proxyURL)
 	if (err != nil || ip == "") && proxyURL != "" && r.ResolveHost != nil {
 		ip = r.ResolveHost(proxyURL)
 	}
 	if ip == "" {
-		return "", "", ""
+		return "", ""
 	}
 	dbPath := ""
 	if r.DBPath != nil {
 		dbPath = r.DBPath()
 	}
 	if dbPath == "" {
-		return "", "", ip
+		return "", ""
 	}
 	db, err := geoip2.Open(dbPath)
 	if err != nil {
-		return "", "", ip
+		return "", ""
 	}
 	defer func() { _ = db.Close() }()
 
 	addr, err := netip.ParseAddr(ip)
 	if err != nil {
-		return "", "", ip
+		return "", ""
 	}
 	city, err := db.City(addr)
 	if err != nil {
-		return "", "", ip
+		return "", ""
 	}
 	loc := ""
 	if city.Country.ISOCode != "" {
 		loc = CountryLocaleMap[city.Country.ISOCode]
 	}
-	return city.Location.TimeZone, loc, ip
+	return city.Location.TimeZone, loc
 }
 
 // DefaultExitIP discovers the egress IP by querying the echo services through
@@ -278,7 +278,7 @@ func geoIPDir() (string, error) {
 
 // ensureGeoIPDB returns the cached mmdb path, downloading it on first use and
 // triggering a background refresh once older than the update interval. Returns
-// "" when unavailable so geo resolution degrades to exit-IP-only.
+// "" when unavailable so geo resolution degrades to empty.
 func ensureGeoIPDB() string {
 	dir, err := geoIPDir()
 	if err != nil {

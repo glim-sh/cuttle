@@ -1,0 +1,195 @@
+# cuttle stealth-chromium patch #71 - Math.tanh answers with the persona OS's
+# bits on the inputs we measured, not glibc's.
+#
+# Source: chromium 158.0.8127.107 (ungoogled-chromium applied)
+#   v8/src/base/ieee754.h
+#   v8/src/base/ieee754.cc
+#   v8/src/flags/flag-definitions.h
+#   v8/src/init/v8.cc
+#   third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
+#
+# V8 158 computes every Math function with fdlibm or its bundled LLVM libc
+# except tanh: base::ieee754::tanh is std::tanh, the host libm. Real Chrome
+# answers with UCRT on Windows and libsystem_m on macOS, our Linux binary with
+# glibc, which differs from real Windows on 10 and from real macOS on 11 of the
+# 101 distinct inputs we probed. With a persona active, tanh returns the real
+# Chrome bits for those inputs and the host result for every other input. No
+# vendor libm code is ported or copied. Both real libms answered all 9 probed
+# negation pairs with the exact negated result, so the table holds |x| and
+# tanh copies the sign, which also covers the negations we did not probe.
+# The host result is computed on every call, so a table hit takes as long as
+# a miss and a timing loop cannot pick out the probed inputs.
+#
+# Provenance: our own measurements of Google Chrome 158.0.8127.108 on
+# 2026-12-07, on Windows 11 x64 and on macOS 27.3 arm64, against our 156
+# release image under both personas (glibc on x64 and arm64 alike). The table
+# holds input and result bit patterns only.
+#
+# Every tier ends in base::ieee754::tanh: the MathTanh builtin (Ignition,
+# Sparkplug), Maglev's Float64Ieee754Unary and TurboFan/Turboshaft's
+# Float64Tanh call it through ExternalReference::ieee754_tanh_function, and
+# the Maglev, TurboFan and Turboshaft constant folders call it directly.
+#
+# V8 cannot read --fingerprint-platform, so Blink passes the persona as the V8
+# flag --cuttle-math-persona=windows|macos, ahead of --js-flags, and
+# V8::Initialize hands it to base::ieee754, which cannot read flags. Both are
+# per process, so every isolate in a renderer (window, dedicated, shared and
+# service workers, worklets) sees the same persona.
+diff --git a/v8/src/base/ieee754.h b/v8/src/base/ieee754.h
+--- a/v8/src/base/ieee754.h
++++ b/v8/src/base/ieee754.h
+@@ -89,6 +89,11 @@
+ // Returns the hyperbolic tangent of |x|, where |x| is given radians.
+ V8_BASE_EXPORT double tanh(double x);
+ 
++// The OS whose libm tanh() results to reproduce on the inputs measured on it;
++// every other input keeps the host libm. Set once, from --cuttle-math-persona.
++enum class TanhPersona { kHost, kWindows, kMacOS };
++V8_BASE_EXPORT void SetTanhPersona(TanhPersona persona);
++
+ }  // namespace ieee754
+ }  // namespace base
+ }  // namespace v8
+diff --git a/v8/src/base/ieee754.cc b/v8/src/base/ieee754.cc
+--- a/v8/src/base/ieee754.cc
++++ b/v8/src/base/ieee754.cc
+@@ -358,7 +358,54 @@
+ #undef SET_HIGH_WORD
+ #undef SET_LOW_WORD
+ 
+-double tanh(double x) { return std::tanh(x); }
++namespace {
++
++// cuttle-stealth #71: Math.tanh of real Chrome 158.0.8127.108 on Windows 11
++// x64 and on macOS 27.3 arm64, measured by us on 2026-12-07, for every probed
++// input where either OS's libm differs from glibc. Input, Windows, macOS bits.
++// Both libms answered every probed negation with the exact negated result,
++// so rows hold |x| and tanh copies the sign.
++struct PersonaTanh {
++  uint64_t input;
++  uint64_t windows;
++  uint64_t macos;
++};
++constexpr PersonaTanh kPersonaTanh[] = {
++    {0x3fe6666666666666, 0x3fe356fb17af2e91, 0x3fe356fb17af2e91},  // 0.7
++    {0x3fe999999999999a, 0x3fe53fca0a748a40, 0x3fe53fca0a748a41},  // 0.8
++    {0x3feccccccccccccd, 0x3fe6ebe982d6605c, 0x3fe6ebe982d6605d},  // 0.9
++    {0x3fbf7ced916872b0, 0x3fbf5485708226a1, 0x3fbf5485708226a1},  // 0.123
++    {0x3fdbcb7b1526e50e, 0x3fda2b7bbb81f03f, 0x3fda2b7bbb81f03f},  // LOG10E
++    {0x3ff6a09e667f3bcd, 0x3fec6da78ea7f7dc, 0x3fec6da78ea7f7db},  // SQRT2
++    {0x3fefae147ae147ae, 0x3fe83c4fe9b770e1, 0x3fe83c4fe9b770e1},  // 0.99
++    {0x3f1a36e2eb1c432d, 0x3f1a36e2e9a4f662, 0x3f1a36e2e9a4f662},  // 0.0001
++    {0x3ff000001ad7f29b, 0x3fe85efacba108d2, 0x3fe85efacba108d1},  // 1.0000001
++};
++
++TanhPersona g_tanh_persona = TanhPersona::kHost;
++
++}  // namespace
++
++void SetTanhPersona(TanhPersona persona) { g_tanh_persona = persona; }
++
++double tanh(double x) {
++  // Computed first on every path, so a table hit takes as long as a miss; the
++  // volatile store keeps the call from being dropped or sunk into the miss path.
++  volatile double host = std::tanh(x);
++  if (g_tanh_persona != TanhPersona::kHost) {
++    constexpr uint64_t kSignBit = uint64_t{1} << 63;
++    const uint64_t bits = base::bit_cast<uint64_t>(x);
++    for (const PersonaTanh& entry : kPersonaTanh) {
++      if (entry.input == (bits & ~kSignBit)) {
++        const uint64_t result = g_tanh_persona == TanhPersona::kWindows
++                                    ? entry.windows
++                                    : entry.macos;
++        return base::bit_cast<double>(result | (bits & kSignBit));
++      }
++    }
++  }
++  return host;
++}
+ 
+ }  // namespace ieee754
+ }  // namespace base
+diff --git a/v8/src/flags/flag-definitions.h b/v8/src/flags/flag-definitions.h
+--- a/v8/src/flags/flag-definitions.h
++++ b/v8/src/flags/flag-definitions.h
+@@ -3444,6 +3444,8 @@
+ DEFINE_INT(fuzzer_random_seed, 0,
+            "Default seed for initializing fuzzer random generator "
+            "(0, the default, means to use v8's random number generator seed).")
++DEFINE_STRING(cuttle_math_persona, "",
++              "use this OS's measured Math.tanh results (windows, macos)")
+ #if V8_HASHES_COLLIDE
+ DEFINE_BOOL(hashes_collide, false,
+             "Create more hash collisions by making certain hash functions "
+diff --git a/v8/src/init/v8.cc b/v8/src/init/v8.cc
+--- a/v8/src/init/v8.cc
++++ b/v8/src/init/v8.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "src/init/v8.h"
+ 
++#include <cstring>
+ #include <fstream>
+ 
+ #include "include/cppgc/platform.h"
+@@ -11,6 +12,7 @@
+ #include "src/api/api.h"
+ #include "src/base/abort-mode.h"
+ #include "src/base/atomicops.h"
++#include "src/base/ieee754.h"
+ #include "src/base/once.h"
+ #include "src/base/platform/platform.h"
+ #include "src/codegen/cpu-features.h"
+@@ -207,6 +209,12 @@
+   CHECK(!v8_flags.interpreted_frames_native_stack || !v8_flags.jitless);
+ 
+   base::OS::Initialize(v8_flags.gc_fake_mmap);
++
++  if (strcmp(v8_flags.cuttle_math_persona, "windows") == 0) {
++    base::ieee754::SetTanhPersona(base::ieee754::TanhPersona::kWindows);
++  } else if (strcmp(v8_flags.cuttle_math_persona, "macos") == 0) {
++    base::ieee754::SetTanhPersona(base::ieee754::TanhPersona::kMacOS);
++  }
+ 
+   if (v8_flags.random_seed) {
+     GetPlatformPageAllocator()->SetRandomMmapSeed(v8_flags.random_seed);
+diff --git a/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc b/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
+--- a/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
++++ b/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
+@@ -39,6 +39,7 @@
+ #include "build/build_config.h"
+ #include "components/crash/core/common/crash_key.h"
+ #include "services/metrics/public/cpp/ukm_builders.h"
++#include "third_party/blink/common/cuttle_seed.h"
+ #include "third_party/blink/public/common/switches.h"
+ #include "third_party/blink/public/platform/platform.h"
+ #include "third_party/blink/renderer/bindings/core/v8/binding_security.h"
+@@ -1025,6 +1026,19 @@
+   }
+ #endif  // BUILDFLAG(USE_V8_CONTEXT_SNAPSHOT)
+   return V8PerIsolateData::V8ContextSnapshotMode::kDontUseSnapshot;
++}
++
++// cuttle-stealth #71: V8 takes Math.tanh from the host libm, so it learns the
++// persona from a flag. It goes first so that an explicit --js-flags wins.
++std::string WithCuttleMathPersona(const std::string& js_command_line_flags) {
++  const cuttle::seed::Persona persona = cuttle::seed::GetPersona();
++  if (persona == cuttle::seed::Persona::kWindows) {
++    return "--cuttle-math-persona=windows," + js_command_line_flags;
++  }
++  if (persona == cuttle::seed::Persona::kMacOS) {
++    return "--cuttle-math-persona=macos," + js_command_line_flags;
++  }
++  return js_command_line_flags;
+ }
+ 
+ }  // namespace
+@@ -1035,7 +1049,7 @@
+   DEFINE_STATIC_LOCAL(ArrayBufferAllocator, array_buffer_allocator, ());
+   gin::IsolateHolder::Initialize(
+       gin::IsolateHolder::kNonStrictMode, &array_buffer_allocator,
+-      reference_table, js_command_line_flags,
++      reference_table, WithCuttleMathPersona(js_command_line_flags),
+       Platform::Current()->DisallowV8FeatureFlagOverrides(), ReportV8FatalError,
+       ReportV8OOMError);
+ }

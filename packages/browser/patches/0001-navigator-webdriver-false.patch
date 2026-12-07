@@ -1,25 +1,12 @@
-# clark-browser — Copyright 2026 Clark Labs Inc. — MIT
-# cuttle-stealth-chromium patch #01 — navigator.webdriver always false.
+# clark-browser - Copyright 2026 Clark Labs Inc. - MIT
+# cuttle-stealth-chromium patch #01 - navigator.webdriver always false.
 #
-# Source: chromium 148.0.7778.96
+# Source: chromium 158.0.8127.107 (ungoogled-chromium applied)
 #   third_party/blink/renderer/core/frame/navigator.cc
 diff --git a/third_party/blink/renderer/core/frame/navigator.cc b/third_party/blink/renderer/core/frame/navigator.cc
-index 583f05f8dd..bc1b17c8f9 100644
 --- a/third_party/blink/renderer/core/frame/navigator.cc
 +++ b/third_party/blink/renderer/core/frame/navigator.cc
-@@ -45,9 +45,9 @@ String Navigator::productSub() const {
- 
- String Navigator::vendor() const {
-   // Do not change without good cause. History:
--  // https://code.google.com/p/chromium/issues/detail?id=276813
-+  // https://code.9oo91e.qjz9zk/p/chromium/issues/detail?id=276813
-   // https://www.w3.org/Bugs/Public/show_bug.cgi?id=27786
--  // https://groups.google.com/a/chromium.org/forum/#!topic/blink-dev/QrgyulnqvmE
-+  // https://groups.9oo91e.qjz9zk/a/ch40m1um.qjz9zk/forum/#!topic/blink-dev/QrgyulnqvmE
-   return "Google Inc.";
- }
- 
-@@ -98,12 +98,11 @@ bool Navigator::cookieEnabled() const {
+@@ -79,12 +79,11 @@
  }
  
  bool Navigator::webdriver() const {
@@ -37,4 +24,3 @@ index 583f05f8dd..bc1b17c8f9 100644
  }
  
  String Navigator::GetAcceptLanguages() {
-

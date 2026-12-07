@@ -141,7 +141,7 @@ vnc_url = "https://cuttle.example/"   # HTTPS: the viewer runs only in a secure 
 ```
 
 The context `proxy` is a server-level default applied to the browser at startup;
-geoip (timezone/locale/exit-IP) follows it automatically. A connection can still
+geoip (timezone/locale) follows it automatically. A connection can still
 override it per-request with `?proxy=`.
 
 - For ssh/k8s, `cuttle up` establishes a standing tunnel on the stable local
