@@ -1,6 +1,6 @@
 // Copyright 2026 The Clark Authors. SPDX-License-Identifier: BSD-3-Clause
 //
-// cuttle-stealth-chromium — shared command-line switch names.
+// cuttle-stealth-chromium - shared command-line switch names.
 //
 // All --fingerprint-* switches live here so individual patches don't fight
 // over header ownership. Pattern lifted from Chromium's own
