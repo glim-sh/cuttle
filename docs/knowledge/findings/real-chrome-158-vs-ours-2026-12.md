@@ -1,11 +1,11 @@
 ---
 type: Finding
 title: Real Chrome 158 vs our build, December 2026 - which differences the build causes and which CDP causes
-description: Side-by-side probes of real Chrome 158.0.8127.108 on Windows 11 and macOS against our 156 build under both personas found build-caused tells (Math.tanh host libm bits, gzip OS byte, Blob native endings, instant WebGL renderer reads, built-in AI answers, client hints on the wire, macOS canvas first read, an unconnectable in-page WebRTC pair) and CDP-caused ones real Chrome shows too (empty window.onerror source under Runtime.enable, pointer pressure 0 without force, the CDP timezone and locale overrides).
+description: Side-by-side probes of real Chrome 158.0.8127.108 on Windows 11 and macOS against our build under both personas - the 158 build removes the 156 build's Math.tanh host libm bits, gzip OS byte, Blob native endings, instant WebGL renderer reads, built-in AI answers, client hints that disagree with JS, macOS text-canvas first-read mismatch, unconnectable in-page WebRTC pair and missing WEBGL_shader_pixel_local_storage; the Windows persona's C:/x URL parse, the macOS stroked-shape first read, STUN silence, slower macOS GPU round trips, hidden Topics and Fenced Frames names and botstop's Widevine and shader-timing signals remain; the CDP-caused differences (empty window.onerror source under Runtime.enable, pointer pressure 0 without force, the CDP timezone and locale overrides) real Chrome shows too.
 tags: [stealth, fingerprint, measurement, chrome-158, cdp, persona]
 status: stable
 stale_after: "2027-03-01T00:00:00+00:00"
-generated: { by: claude-code/claude-opus-5-5, at: "2026-12-07T16:40:00+00:00" }
+generated: { by: claude-code/opus-5-5, at: "2026-12-07T20:04:00Z" }
 sources:
   - id: probes
     resource: "/packages/browser/benches/probes.py (PROBES and the CDP-driven ACTIONS, run by probes.run) and /packages/browser/benches/realref.py"
@@ -13,63 +13,162 @@ sources:
   - id: capture
     resource: "Measurement session on 2026-12-07 (session record): realref.py on real Chrome 158.0.8127.108 on an unlocked Windows 11 console and on a Mac, fresh profiles; the same probes on the cuttle release image with the 156 binary, Windows persona on linux/amd64 and macOS persona on linux/arm64"
     title: 2026-12-07 four-way capture
+  - id: posture
+    resource: /packages/browser/benches/posture.json
+    title: Posture checkpoint - real Chrome 158.0.8127.108 against the 158.0.8127.107 build, both personas
+  - id: release
+    resource: https://github.com/glim-sh/cuttle/releases/tag/browser-v158.0.8127.107-1
+    title: browser-v158.0.8127.107-1 release - gates, changes since 156 and known limits
+  - id: p16
+    resource: /packages/browser/patches/0016-webgl-vendor-renderer-from-cli.patch
+    title: Patch 0016 - spoofed WebGL answers still make the stock GPU query; pixel local storage on WebGL2
+  - id: p55
+    resource: /packages/browser/patches/0055-canvas-noise-seed-stable.patch
+    title: Patch 0055 - the macOS persona reproduces Graphite's first-read conversion
+  - id: p57
+    resource: /packages/browser/patches/0057-webrtc-forced-loopback-ice.patch
+    title: Patch 0057 - forced-mode loopback ICE, STUN and TURN over UDP off
+  - id: p69
+    resource: /packages/browser/patches/0069-variations-seed-parity.patch
+    title: Patch 0069 - the variations seed's Topics, Attribution Reporting and Fenced Frames defaults
+  - id: p70
+    resource: /packages/browser/patches/0070-persona-os-build-tells.patch
+    title: Patch 0070 - the persona's gzip OS byte and Blob native line endings
+  - id: p71
+    resource: /packages/browser/patches/0071-persona-math-tanh.patch
+    title: Patch 0071 - the persona OS's Math.tanh bits on the measured inputs
+  - id: p72
+    resource: /packages/browser/patches/0072-persona-builtin-ai-availability.patch
+    title: Patch 0072 - built-in AI availability() answers like real desktop Chrome
+  - id: p73
+    resource: /packages/browser/patches/0073-persona-client-hints.patch
+    title: Patch 0073 - client hints carry the values JS reports
 ---
 
 # Real Chrome 158 vs our build, December 2026
 
-Four captures with the same probes: real Chrome 158.0.8127.108 on Windows 11
-and on macOS, and our 156 build under the Windows and macOS personas.[^probes][^capture]
+The same probes ran on real Chrome 158.0.8127.108 on Windows 11 and on macOS,
+and on our build under the Windows and macOS personas: the 156 build in the
+first capture, the 158 build (158.0.8127.107) in the posture checkpoint.[^probes][^capture][^posture]
 A difference is only a tell if real Chrome does not show it too, so each
 result below is sorted by cause.
 
-## Caused by the build
+## Caused by the build, fixed in 158
 
-- **`Math.tanh` takes its last bits from the host libm.** Of 104 probed
-  inputs, 10 differ from real Windows and 12 from real Mac; every other `Math`
-  function is bit-identical on all four. V8 calls `std::tanh` for tanh alone.[^capture]
-- **OS constants compiled in.** `CompressionStream('gzip')` writes OS byte 3
-  (real Windows 10, real Mac 19); `new Blob(['a\nb'], {endings: 'native'})` is 3
-  bytes on the Windows persona (real 4); `new URL('C:/x').protocol` is `c:` on
-  the Windows persona (real `file:`).[^capture]
-- **Spoofed WebGL strings answer from memory.** `getParameter(UNMASKED_RENDERER_WEBGL)`
-  ran at 1178-1947 calls/ms against 11-22 on real Chrome; numeric caps that
-  make the GPU round trip matched real rates.[^capture]
+- **`Math.tanh` takes its last bits from the host libm.** V8 calls
+  `std::tanh` for tanh alone; every other `Math` function is bit-identical in
+  every capture. Of 104 probed inputs the 156 build differed on 10 from real
+  Windows and on 12 from real Mac. Patch 0071 answers with the persona OS's
+  bits on the measured inputs, and the 158 build differs on 0 of 104 on both;
+  an input outside that table still gets glibc's bits.[^capture][^posture][^p71]
+- **OS constants compiled in.** `CompressionStream('gzip')` wrote OS byte 3
+  on both personas of the 156 build (real Windows 10, real Mac 19), and
+  `new Blob(['a\nb'], {endings: 'native'})` was 3 bytes on the Windows persona
+  (real 4). Patch 0070 takes both from the persona: the 158 build writes 10
+  and 19, and its Windows persona's Blob is 4 bytes.[^capture][^posture][^p70]
+- **Spoofed WebGL strings answered from memory.** On the 156 build
+  `getParameter(UNMASKED_RENDERER_WEBGL)` ran at 1178-1947 calls/ms against
+  11-22 on real Chrome. Patch 0016 makes the stock GPU query behind every
+  spoofed answer, so on the 158 build's Windows persona the renderer reads at
+  9.8-10.2 calls/ms (real 10.8-11.8), in step with the numeric caps that make
+  the same round trip.[^capture][^posture][^p16]
 - **Built-in AI.** Real Windows answers `downloadable` for Summarizer and
-  LanguageModel after about 2 s and real Mac never settles on a fresh profile;
-  ours answered `unavailable` at once. LanguageDetector is `available` on real
-  Chrome, `downloadable` on ours.[^capture]
-- **Client hints on the wire disagree with JS.** Device-Memory 32 against JS
-  16, RTT and Downlink from the real network estimator against the seeded
-  `navigator.connection`, and on the macOS persona the navigation's DPR 1
-  against JS 2. Real Chrome agrees on every hint.[^capture]
-- **Canvas first read on macOS.** On real Mac 158 the first `getImageData` of
-  a 2D canvas differs from every later read, for text and plain shapes; our
-  macOS persona read stable. Real Windows flips for text only, and our Windows
-  persona matches it.[^capture]
-- **WebRTC.** A page's STUN server saw 0 binding requests from ours (real 4)
-  and two peer connections in one page never connected (real 10-22 ms).[^capture]
-- **WebGL2 `WEBGL_shader_pixel_local_storage`** is exposed by real 158 on both
-  OSes; that one is version-derived (156 hid it behind a flag).[^capture]
+  LanguageModel after about 2 s, real Mac never settles on a fresh profile,
+  and LanguageDetector is `available` on both. The 156 build answered
+  `unavailable` at once and LanguageDetector `downloadable`. Under patch 0072
+  the 158 build answers `downloadable` after 2034 ms on the Windows persona
+  (real 2031-2034 ms), never settles on the macOS persona, and has
+  LanguageDetector `available` on both. Only `availability()` changed: after
+  a user activation on Windows, `create()` rejects with InvalidStateError at
+  once where real Chrome would start the model download.[^capture][^posture][^p72]
+- **Client hints on the wire disagreed with JS.** The 156 build sent
+  Device-Memory 32 against JS 16, RTT and Downlink from the real network
+  estimator against the seeded `navigator.connection`, and on the macOS
+  persona a navigation DPR of 1 against JS 2. Under patch 0073 every
+  Device-Memory, RTT, Downlink, ECT and DPR hint the 158 build sends on a
+  navigation, a fetch and an image equals what its JS reports, on both
+  personas. Real Chrome's subresource hints equal its JS as well; a navigation
+  rounds RTT and Downlink with the browser's own salt, so real Windows sent a
+  navigation RTT 50 and Downlink 1.6 against JS 100 and 1.45.[^capture][^posture][^p73]
+- **Canvas first read of text on macOS.** On real Mac 158 the first
+  `getImageData` of a 2D canvas differs from every later read; the 156 build's
+  macOS persona read stable. Patch 0055 reproduces Graphite's first-read
+  conversion on the macOS persona, and the 158 build's text canvas flips as
+  real Mac's does. Real Windows flips for text only, and the Windows persona
+  matches it in both builds.[^capture][^posture][^p55]
+- **In-page WebRTC.** Two peer connections in one page never connected on
+  the 156 build (real 10-22 ms). Under forced WebRTC, patch 0057 gives each a
+  loopback `.local` host candidate, and on the 158 build they connect in
+  7-8 ms.[^capture][^posture][^p57]
+- **WebGL2 `WEBGL_shader_pixel_local_storage`** is exposed by real 158 on
+  both OSes; 156 hid it behind a flag. The 158 build exposes it on WebGL2
+  under both personas.[^capture][^posture][^p16]
+
+## Still different in 158
+
+- **`new URL('C:/x').protocol`** is `c:` on the Windows persona (real
+  `file:`): the drive-letter rule is compiled in, and no patch changes it.[^capture][^posture][^release]
+- **Stroked shapes on the macOS first read.** Real Mac's first read of a
+  text-free canvas with a stroked circle also differs from later reads; the
+  macOS persona's reads stable. Real Graphite strokes the circle with
+  analytic AA whose faint edge lands on the rounding ties, while the
+  container strokes it with 4x MSAA, which does not; see
+  [Container 2D canvas rasterizes like a Mac, not like Windows](/findings/container-canvas-raster-path.md).[^posture][^p55]
+- **STUN.** A page's STUN server sees 0 binding requests from ours (real 4)
+  and the page gathers no server-reflexive candidate (real gathers one):
+  forced WebRTC turns STUN off and lets UDP reach only the frame's own
+  loopback sockets; see
+  [Forced WebRTC gathers a loopback host candidate](/findings/webrtc-forced-ip-stays-inside-the-proxy.md).[^posture][^p57]
+- **GPU round trips on the macOS persona.** Every `getParameter` that makes
+  the round trip, the renderer string included, runs at 3.4-8 calls/ms
+  against 17.4-23.2 on real Mac. The renderer is no slower than the numeric
+  caps, so the gap is the round trip's speed, not an answer from memory.[^posture]
+- **Topics and Fenced Frames names.** Real Chrome 158 on a fresh profile
+  exposes `document.browsingTopics`, the `browsing-topics` and
+  `interest-cohort` policy features, `Fence`, `FencedFrameConfig`,
+  `HTMLFencedFrameElement` and `window.fence`; the 158 build hides them under
+  both personas, because patch 0069 applies the defaults that the desktop
+  variations seed's deprecation studies set. Every other window, navigator,
+  document, feature-policy and permission name matches. Which of these an
+  established real profile that has received a seed shows was not
+  measured.[^capture][^posture][^p69]
+- **botstop v13.0** scores ours SUSPICIOUS where real Chrome 158 scores 0:
+  18 on the Windows persona (`noWidevine`), 43 on the macOS persona
+  (`noWidevine` 18, `softwareGpuTiming` 25). The build ships no Widevine CDM,
+  and the shader-timing side channel times the arm64 container's software
+  GPU.[^posture][^release]
 
 ## Caused by CDP, identical on real Chrome
 
 - With a `Runtime.enable` client attached, an uncaught error from `eval`,
   `new Function` or a string timer reaches `window.onerror` with an empty
   source; without one the source is the page URL. Real Chrome does exactly
-  the same, so only our own patch could remove it.[^capture]
+  the same, so only our own patch could remove it.[^capture][^posture]
 - `Input.dispatchMouseEvent` without `force` gives `PointerEvent.pressure` 0
-  on press and drag; `force: 0.5` gives what a real mouse reports.[^capture]
+  on press and drag; `force: 0.5` gives what a real mouse reports.[^capture][^posture]
 - The CDP timezone override leaves `document.lastModified` in the process's
   libc zone (a 300-minute gap in the test); setting `TZ` in the browser's
   environment closes it. The CDP locale override moves `Intl` but not form
   validation messages; `LANG`/`LANGUAGE` in the environment move both, while
-  `--lang` alone moves neither on Linux.[^capture]
+  `--lang` alone moves neither on Linux.[^capture][^posture]
 
-## Same on all four
+## Same as real Chrome in both builds
 
 `failIfMajorPerformanceCaveat` contexts, `navigator.globalPrivacyControl`
-(absent on fresh profiles), sample rate and base latency per persona, and
-every web-name difference once the 156-to-158 version changes are excused.[^capture]
+(absent on fresh profiles), and sample rate and base latency per persona.[^capture][^posture]
+CreepJS rates the 158 build as it rates real Chrome 158: headless and
+stealth 0, no lies, and likeHeadless 19 on Windows and 25 on macOS with the
+same keys.[^posture]
 
 [^probes]: The probes that produced every number below
 [^capture]: 2026-12-07 four-way capture
+[^posture]: Posture checkpoint - real Chrome 158.0.8127.108 against the 158.0.8127.107 build, both personas
+[^release]: browser-v158.0.8127.107-1 release - gates, changes since 156 and known limits
+[^p16]: Patch 0016 - spoofed WebGL answers still make the stock GPU query; pixel local storage on WebGL2
+[^p55]: Patch 0055 - the macOS persona reproduces Graphite's first-read conversion
+[^p57]: Patch 0057 - forced-mode loopback ICE, STUN and TURN over UDP off
+[^p69]: Patch 0069 - the variations seed's Topics, Attribution Reporting and Fenced Frames defaults
+[^p70]: Patch 0070 - the persona's gzip OS byte and Blob native line endings
+[^p71]: Patch 0071 - the persona OS's Math.tanh bits on the measured inputs
+[^p72]: Patch 0072 - built-in AI availability() answers like real desktop Chrome
+[^p73]: Patch 0073 - client hints carry the values JS reports
