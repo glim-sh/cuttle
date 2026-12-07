@@ -1,10 +1,8 @@
 // Copyright 2026 Clark Labs Inc. SPDX-License-Identifier: BSD-3-Clause
 
-#include "chrome/common/cuttle_seed.h"
+#include "third_party/blink/common/cuttle_seed.h"
 
 #include <algorithm>
-#include <array>
-#include <cstring>
 #include <string>
 
 #include "base/command_line.h"
@@ -13,7 +11,7 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/version.h"
-#include "chrome/common/cuttle_fingerprint_switches.h"
+#include "third_party/blink/common/cuttle_fingerprint_switches.h"
 
 // SipHash from BoringSSL. Public API. Already in-tree under
 // third_party/boringssl/; we're not adding a dep.
@@ -23,17 +21,19 @@ namespace cuttle::seed {
 
 namespace {
 
-// Fixed 16-byte key as two uint64_t — BoringSSL SIPHASH_24 signature.
-// NOT a secret — purpose is deterministic mapping, not security.
+// Fixed 16-byte key as two uint64_t - BoringSSL SIPHASH_24 signature.
+// NOT a secret - purpose is deterministic mapping, not security.
 constexpr uint64_t kKey[2] = {
-    0x0123456789ABCDEFULL,  // not a secret — just a stable mapping seed
+    0x0123456789ABCDEFULL,  // not a secret - just a stable mapping seed
     0xFEDCBA9876543210ULL,
 };
 
-// Memoized: Hash() runs on hot paths (canvas, audio, WebGL noise), and the
-// command line is immutable after process start. Without a --fingerprint value
-// only the browser draws: patch #50 passes its draw to every renderer in
-// kBrowserSeedSwitch, so an out-of-process iframe agrees with its top frame.
+// Memoized: Hash() runs on hot paths (canvas, audio, WebGL noise). Every memo
+// in this file freezes the first command line it reads, so nothing here may run
+// in the zygote: a zygote child replaces its command line after the fork.
+// Without a --fingerprint value only the browser draws: patch #50 passes its
+// draw to every renderer in kBrowserSeedSwitch, so an out-of-process iframe
+// agrees with its top frame.
 const std::string& SeedString() {
   static const base::NoDestructor<std::string> kSeed([] {
     const auto* cl = base::CommandLine::ForCurrentProcess();
@@ -175,11 +175,10 @@ double DeviceMemoryGB() {
 }
 
 ScreenSize Screen() {
-  // Memoized. The command line is immutable after process start, and patch #54
-  // put this on CSS media evaluation - so an un-cached version would re-parse
-  // the switch map, allocate two std::strings and (on a seed-default launch)
-  // run a SipHash on EVERY (device-width) / (device-height) query. Same idiom
-  // as SeedString() above.
+  // Memoized like SeedString() above: patch #54 put this on CSS media
+  // evaluation, so an un-cached version would re-parse the switch map, allocate
+  // two std::strings and (on a seed-default launch) run a SipHash on EVERY
+  // (device-width) / (device-height) query.
   static const ScreenSize kValue = []() -> ScreenSize {
     auto* cl = base::CommandLine::ForCurrentProcess();
     // Consumers do signed int math, and availHeight subtracts a taskbar of up
@@ -317,7 +316,11 @@ bool OptOutSwitchEnabled(std::string_view name) {
 }
 
 bool NoiseEnabled() {
-  return OptOutSwitchEnabled(cuttle::switches::kFingerprintNoise);
+  // Memoized: every noised canvas readback, audio render and WebGL readPixels
+  // reads it.
+  static const bool kValue =
+      OptOutSwitchEnabled(cuttle::switches::kFingerprintNoise);
+  return kValue;
 }
 
 std::string BrandVersion() {

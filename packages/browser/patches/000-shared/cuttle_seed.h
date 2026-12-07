@@ -1,17 +1,17 @@
 // Copyright 2026 Clark Labs Inc. SPDX-License-Identifier: BSD-3-Clause
 //
-// cuttle-stealth-chromium — seed-derived defaults.
+// cuttle-stealth-chromium - seed-derived defaults.
 //
 // Many fingerprint vectors take a default value when their specific
 // --fingerprint-* switch is absent. These defaults must be:
-//   1. Deterministic — same --fingerprint=<seed> → same values across runs
-//   2. Coherent — defaults for related vectors must form a plausible
+//   1. Deterministic - same --fingerprint=<seed> -> same values across runs
+//   2. Coherent - defaults for related vectors must form a plausible
 //      profile (a screen of 1920x1080 should pair with availHeight ~1032
 //      on Windows, not 880).
-//   3. Cross-platform safe — defaults for --fingerprint-platform=windows
+//   3. Cross-platform safe - defaults for --fingerprint-platform=windows
 //      pick a Windows GPU pool, not an Apple one.
 //
-// This file owns the deterministic mapping seed → per-vector default.
+// This file owns the deterministic mapping seed -> per-vector default.
 // All consumers MUST go through these helpers; no one rolls their own
 // hash-of-seed logic in a patch.
 //
@@ -55,14 +55,14 @@ const T& Pick(const T (&choices)[N], std::string_view key) {
 
 // --- Per-vector defaults (used when the specific switch is unset). ---
 
-// navigator.hardwareConcurrency — one of {4, 6, 8, 12, 16}.
+// navigator.hardwareConcurrency - one of {4, 6, 8, 12, 16}.
 uint32_t HardwareConcurrency();
 
 // navigator.deviceMemory: --fingerprint-device-memory, else one of
 // {16.0, 32.0}. Patch #64 derives the persona heap limit from it.
 double DeviceMemoryGB();
 
-// screen.width × screen.height — one of a small list of common pairs:
+// screen.width x screen.height - one of a small list of common pairs:
 //   1920x1080, 1536x864, 2560x1440, 1366x768, 1440x900
 struct ScreenSize { uint32_t width; uint32_t height; };
 ScreenSize Screen();
@@ -74,7 +74,7 @@ ScreenSize Screen();
 // window.devicePixelRatio, @media (resolution) and srcset can never disagree.
 double DevicePixelRatio();
 
-// Taskbar height — Win=48, Mac=95, Linux=0, picked from
+// Taskbar height - Win=48, Mac=95, Linux=0, picked from
 // --fingerprint-platform (or "windows" default).
 uint32_t TaskbarHeight();
 

@@ -1,6 +1,6 @@
 // Copyright 2026 The Clark Authors. SPDX-License-Identifier: BSD-3-Clause
 
-#include "chrome/common/cuttle_fingerprint_switches.h"
+#include "third_party/blink/common/cuttle_fingerprint_switches.h"
 
 namespace cuttle::switches {
 

@@ -27,14 +27,14 @@
 diff --git a/content/renderer/media/renderer_webaudiodevice_impl.cc b/content/renderer/media/renderer_webaudiodevice_impl.cc
 --- a/content/renderer/media/renderer_webaudiodevice_impl.cc
 +++ b/content/renderer/media/renderer_webaudiodevice_impl.cc
-@@ -26,6 +26,7 @@
- #include "base/task/thread_pool.h"
- #include "base/time/time.h"
- #include "base/trace_event/trace_event.h"
-+#include "chrome/common/cuttle_seed.h"
- #include "media/audio/audio_features.h"
- #include "media/audio/null_audio_sink.h"
- #include "media/base/audio_bus.h"
+@@ -36,6 +36,7 @@
+ #include "media/base/output_device_info.h"
+ #include "media/base/silent_sink_suspender.h"
+ #include "media/base/speech_recognition_client.h"
++#include "third_party/blink/common/cuttle_seed.h"
+ #include "third_party/blink/public/platform/audio/web_audio_device_source_type.h"
+ #include "third_party/blink/public/platform/modules/webrtc/webrtc_logging.h"
+ #include "third_party/blink/public/platform/task_type.h"
 @@ -110,6 +111,18 @@
    NOTREACHED();
  }

@@ -5,6 +5,7 @@
 #
 # Source: chromium 158.0.8127.107 (ungoogled-chromium applied)
 #   components/embedder_support/user_agent_utils.cc
+#   third_party/blink/renderer/core/frame/navigator_ua.cc
 diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedder_support/user_agent_utils.cc
 --- a/components/embedder_support/user_agent_utils.cc
 +++ b/components/embedder_support/user_agent_utils.cc
