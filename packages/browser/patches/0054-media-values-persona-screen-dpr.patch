@@ -22,7 +22,9 @@
 # selection, the DPR + Sec-CH-DPR client hints and the resource-width hint all
 # agree with the number JS reports. Without it, patching MediaValues alone
 # would make the preload scanner pick the 2x candidate while HTMLImageElement
-# picks 1x - a double fetch and a console warning that is its own tell.
+# picks 1x - a double fetch and a console warning that is its own tell. Those
+# are the subresource hints; the browser adds a navigation's, and patch #73
+# makes it agree.
 #
 # Both DPR seams return window.devicePixelRatio's own number - MediaValues via
 # the document, the document via LocalDOMWindow::devicePixelRatio() - rather
