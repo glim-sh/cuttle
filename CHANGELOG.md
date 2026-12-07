@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.18.0](https://github.com/glim-sh/cuttle/compare/v0.17.16...v0.18.0) - 2026-12-07
+
+### <!-- 0 -->🛠 Breaking Changes
+- **browser:** [**breaking**] stealth Chromium 158.0.8127.107 ([#188](https://github.com/glim-sh/cuttle/pull/188)) ([42f36d9](https://github.com/glim-sh/cuttle/commit/42f36d9dce8acdbde0902129772c8aa108ab3720))
+  Stealth Chromium 158.0.8127.107: Math, client hints, built-in AI,
+  WebRTC, canvas and WebGL match real Chrome 158 more closely, and clicks
+  land off-centre inside targets. Intl now reports Chrome's matched locale
+  (en-AU gives en-GB), and popups need a user gesture.
+
+### <!-- 2 -->🐛 Bug Fixes
+- **deps:** go 1.27.4 and gobwas/ws 1.5.0 for GO-2026-6859 and GO-2026-6940 ([#189](https://github.com/glim-sh/cuttle/pull/189)) ([bc7c3fa](https://github.com/glim-sh/cuttle/commit/bc7c3fa30d29136649426521e663c7342e1aba2b))
+  Builds with Go 1.27.4 and gobwas/ws 1.5.0, closing GO-2026-6859
+  (net/http) and GO-2026-6940 (gobwas/ws). No action needed.
+- **serve:** pass --fingerprint-webrtc-ip without a value and skip its exit-IP lookup ([#192](https://github.com/glim-sh/cuttle/pull/192)) ([a99b067](https://github.com/glim-sh/cuttle/commit/a99b067028cba0cefe942e13a7435f77b1a66dcb))
+  cuttle no longer looks up an exit IP just for WebRTC: it passes
+  --fingerprint-webrtc-ip without a value, so a launch with timezone and
+  locale pinned sends no exit-IP request, and forced WebRTC no longer
+  depends on that lookup succeeding. No action needed.
+- **backend:** bind the browser's ephemeral ports from the desktop range ([#186](https://github.com/glim-sh/cuttle/pull/186)) ([77e7ce4](https://github.com/glim-sh/cuttle/commit/77e7ce4fc1be90a741e1137ca81d7145950fa23d))
+  The browser container now binds its ephemeral ports from 49152-65535, as
+  Windows and macOS do, so WebRTC candidates no longer show a Linux-range
+  port. Run `cuttle up --recreate` (profile kept) or `helm upgrade` to
+  apply it to a running instance.
+- **serve:** open driver tabs in front so they keep their window chrome ([#187](https://github.com/glim-sh/cuttle/pull/187)) ([fb38ea7](https://github.com/glim-sh/cuttle/commit/fb38ea729156beb0e74f43d2b40951e0979bf3d5))
+  Tabs a driver opens now open in front and report real window chrome
+  (outerHeight above innerHeight) instead of none, which detectors read as
+  automation; an explicit background or focus:false request is still
+  honoured. No action needed.
+
+### <!-- 6 -->🧹 Chores
+- **skills:** sync go-dev 0.8.0 ([ccdbeac](https://github.com/glim-sh/cuttle/commit/ccdbeacdd8e36bde943b56666d34bccd27a02c78))
+
+**Full Changelog**: https://github.com/glim-sh/cuttle/compare/v0.17.16...v0.18.0
+
 ## [0.17.16](https://github.com/glim-sh/cuttle/compare/v0.17.15...v0.17.16) - 2026-11-07
 
 ### <!-- 1 -->🎉 New Features
