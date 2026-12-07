@@ -44,6 +44,10 @@ NOTIFICATION_JS = ("(async () => JSON.stringify({secure: isSecureContext,"
 # Tab strip plus toolbar of a maximized window on both platforms; posture.json's
 # notes record it (the real Windows baseline was captured restored, not maximized).
 MAXIMIZED_CHROME_HEIGHT = 87
+# Real Chrome on the Intel iGPUs the Windows persona claims draws the low-entropy arc
+# with analytic AA; the reference PC's NVIDIA GPU draws it with MSAA. See
+# docs/knowledge/findings/container-canvas-raster-path.md.
+WINDOWS_INTEL_LOW_ENTROPY = "255255255255178178178255247247247255565656255"
 
 
 class _Attached:
@@ -145,6 +149,8 @@ def session(s: detect.Session) -> None:
 
     c, rc = got.get("canvas") or {}, real["canvas"]
     print(f"  canvas  stable {c.get('stable')} lowEntropy {c.get('lowEntropyImageData')} toBlob {c.get('toBlobMatches')}")
+    if detect.PERSONA == "windows":
+        rc = dict(rc, lowEntropyImageData=WINDOWS_INTEL_LOW_ENTROPY)
     canvas_diff = [k for k in ("stable", "lowEntropyImageData", "toBlobMatches") if c.get(k) != rc.get(k)]
     detect.record("canvas readback matches real Chrome",
                   str(c.get("toDataURL", "")).isalnum() and not canvas_diff,

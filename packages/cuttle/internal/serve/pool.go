@@ -529,10 +529,11 @@ func (p *chromePool) getOrLaunch(_ context.Context, req connectRequest) (*chrome
 	case proxy != "" && (req.geoip || req.proxy == ""):
 		timezone, locale, exitIP = p.resolveGeo(proxy, timezone, locale)
 	case proxy == "" && (timezone == "" || (!pinsPolicy && !pinsWebRTCIP)):
-		// The egress IP is the direct seed's WebRTC srflx address below. Without
-		// a pinned timezone the seed would otherwise inherit clark's UTC default,
-		// and UTC on a residential/datacenter IP is an obvious geo-vs-timezone
-		// mismatch, so the egress geo fills it.
+		// The egress IP feeds the direct seed's --fingerprint-webrtc-ip below,
+		// whose presence turns on forced WebRTC. Without a pinned timezone the
+		// seed would otherwise inherit clark's UTC default, and UTC on a
+		// residential/datacenter IP is an obvious geo-vs-timezone mismatch, so the
+		// egress geo fills it.
 		var tz, loc string
 		tz, loc, exitIP = p.directEgressGeo(timezone != "")
 		if timezone == "" && tz != "" {
@@ -580,9 +581,11 @@ func (p *chromePool) getOrLaunch(_ context.Context, req connectRequest) (*chrome
 	}) {
 		fpExtra = append(fpExtra, "--fingerprint-webrtc-ip="+exitIP)
 	}
-	// A forced WebRTC IP makes the binary present a .local host and a srflx at
-	// that IP without sending a packet, and it overrides any handling policy, so
-	// the policy flags would be redundant.
+	// A forced WebRTC IP (patch 0057 reads only the flag's presence) gives the
+	// page one UDP host candidate named <uuid>.local, bound to loopback, turns
+	// off STUN, TURN over UDP and ICE-TCP, and lets TURN over TCP or TLS dial
+	// through the proxy. It overrides any handling policy, so the policy flags
+	// would be redundant.
 	// Without one, a proxied seed's ICE would enumerate the container's real
 	// interfaces and STUN a srflx from the real egress, contradicting the
 	// proxy-derived geo, so the policy fails closed to zero candidates. The
@@ -1169,12 +1172,13 @@ const (
 )
 
 // directEgressGeo resolves and caches the direct-egress timezone, locale and IP
-// so a no-proxy seed reports a timezone and a WebRTC srflx coherent with its
-// real IP rather than clark's UTC default and no candidates. A failed lookup
-// returns empty (clark keeps UTC, WebRTC stays closed) and is cached briefly so
-// an offline host does not pay the echo timeouts on every launch. ipOnly (a
-// pinned timezone) skips the geo DB, which may download on first use, and its
-// result never serves a seed that needs the timezone.
+// so a no-proxy seed reports a timezone coherent with its real IP rather than
+// clark's UTC default, and gets the --fingerprint-webrtc-ip that turns on forced
+// WebRTC. A failed lookup returns empty (clark keeps UTC and no forced WebRTC
+// flag is passed) and is cached briefly so an offline host does not pay the
+// echo timeouts on every launch. ipOnly (a pinned timezone) skips the geo DB,
+// which may download on first use, and its result never serves a seed that
+// needs the timezone.
 func (p *chromePool) directEgressGeo(ipOnly bool) (string, string, string) {
 	p.directGeoMu.Lock()
 	defer p.directGeoMu.Unlock()
@@ -1477,6 +1481,7 @@ func startChrome(binary string, args []string) (processHandle, error) {
 	// lifecycle (signalTerm/kill), so the process must outlive the HTTP request
 	// that launched it.
 	cmd := exec.CommandContext(context.Background(), binary, args...)
+	cmd.Env = chromeEnv(os.Environ(), args)
 	cmd.Stdout = nil
 	cmd.Stderr = os.Stderr
 	// Chrome gets its own process group so a group-wide SIGTERM does not reach
@@ -1508,6 +1513,36 @@ func startChrome(binary string, args []string) (processHandle, error) {
 		logChromeExit(pid, werr, intentional)
 	}()
 	return h, nil
+}
+
+// chromeEnv sets TZ, LANGUAGE and LANG from the last --fingerprint-timezone and
+// --fingerprint-locale, as Chrome reads them, because on Linux the environment is
+// the only way in: patch 0032 moves ICU's zone but libc-formatted times such as
+// document.lastModified read TZ, and Chrome ignores --lang.
+// Every Chrome process matches LANGUAGE, ahead of an inherited LC_ALL, to a locale
+// it ships, as it matches a Windows user's (en-AU gives en-GB, de-DE gives de), and
+// makes that Intl's default and the language of validationMessage in every
+// renderer, worker and out-of-process frame, attached or not.
+func chromeEnv(base, args []string) []string {
+	var tz, locale string
+	for _, a := range args {
+		if v, ok := strings.CutPrefix(a, "--fingerprint-timezone="); ok {
+			tz = v
+		}
+		if v, ok := strings.CutPrefix(a, "--fingerprint-locale="); ok {
+			locale = v
+		}
+	}
+	// os/exec keeps only the last value of a repeated key, so an appended entry
+	// overrides the inherited one.
+	env := slices.Clone(base)
+	if tz != "" {
+		env = append(env, "TZ="+tz)
+	}
+	if locale != "" {
+		env = append(env, "LANGUAGE="+locale, "LANG="+strings.ReplaceAll(locale, "-", "_")+".UTF-8")
+	}
+	return env
 }
 
 // groupDrainTimeout is how long Chrome's helpers get to exit on their own once

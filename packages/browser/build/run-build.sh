@@ -96,11 +96,21 @@ if [[ -f "$DEPS_SCRIPT" ]]; then
   IMAGE="$DEPS_IMAGE"
 fi
 
+# A cache-warming build compiles stock Chromium + the ungoogled series while the
+# stealth ports are still being written, so a version bump's cold compile overlaps
+# the rebase. It mounts an empty series, which build-linux.sh refuses unless told,
+# from one fixed dir on the volume so repeated launches leave nothing behind.
+PATCH_SRC="$PKG/patches"
+if [[ "${BROWSER_ALLOW_EMPTY_PATCHES:-0}" == "1" ]]; then
+  PATCH_SRC="$WORK_MOUNT/.empty-patches"
+  mkdir -p "$PATCH_SRC"
+fi
+
 # The /work volume lives on the mounted Hetzner volume so the ~80 GB checkout,
 # fetched toolchains, out/<cpu>, and sccache cache persist across teardown.
 CMD=(docker run --name "$CONTAINER_NAME"
   -v "$WORK_MOUNT":/work
-  -v "$PKG/patches":/patches:ro
+  -v "$PATCH_SRC":/patches:ro
   -v "$HERE/build-linux.sh":/usr/local/bin/build-linux.sh:ro
   -v "$PKG/validate":/work/packages/browser/validate:ro
   # smoke.py reads the pinned version from here rather than hardcoding it, so
@@ -116,6 +126,7 @@ CMD=(docker run --name "$CONTAINER_NAME"
   -e "BROWSER_UC_TAG=${UC_TAG}"
   -e "TARGET_CPU=${TARGET_CPU}"
   -e "BROWSER_STAGE=${STAGE}"
+  -e "BROWSER_ALLOW_EMPTY_PATCHES=${BROWSER_ALLOW_EMPTY_PATCHES:-0}"
   -e "SCCACHE_DIR=/work/sccache"
   # sccache only evicts at its own cap, so this must stay well below the free
   # space on $WORK_MOUNT or it fills the disk instead of recycling.

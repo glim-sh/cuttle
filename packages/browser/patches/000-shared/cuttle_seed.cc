@@ -1,10 +1,8 @@
 // Copyright 2026 Clark Labs Inc. SPDX-License-Identifier: BSD-3-Clause
 
-#include "chrome/common/cuttle_seed.h"
+#include "third_party/blink/common/cuttle_seed.h"
 
 #include <algorithm>
-#include <array>
-#include <cstring>
 #include <string>
 
 #include "base/command_line.h"
@@ -13,7 +11,7 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/version.h"
-#include "chrome/common/cuttle_fingerprint_switches.h"
+#include "third_party/blink/common/cuttle_fingerprint_switches.h"
 
 // SipHash from BoringSSL. Public API. Already in-tree under
 // third_party/boringssl/; we're not adding a dep.
@@ -23,23 +21,26 @@ namespace cuttle::seed {
 
 namespace {
 
-// Fixed 16-byte key as two uint64_t — BoringSSL SIPHASH_24 signature.
-// NOT a secret — purpose is deterministic mapping, not security.
+// Fixed 16-byte key as two uint64_t - BoringSSL SIPHASH_24 signature.
+// NOT a secret - purpose is deterministic mapping, not security.
 constexpr uint64_t kKey[2] = {
-    0x0123456789ABCDEFULL,  // not a secret — just a stable mapping seed
+    0x0123456789ABCDEFULL,  // not a secret - just a stable mapping seed
     0xFEDCBA9876543210ULL,
 };
 
-// Memoized: Hash() runs on hot paths (canvas, audio, WebGL noise), and the
-// command line is immutable after process start. An empty seed means "auto":
-// the browser process draws one, and patch #50 passes that value to every
-// renderer, so a page's out-of-process frames and workers - and the browser's
-// own consumers (patch #65) - share one identity instead of one per process.
+// Memoized: Hash() runs on hot paths (canvas, audio, WebGL noise). Every memo
+// in this file freezes the first command line it reads, so nothing here may run
+// in the zygote: a zygote child replaces its command line after the fork.
+// Without a --fingerprint value only the browser draws: patch #50 passes its
+// draw to every renderer in kBrowserSeedSwitch, so an out-of-process iframe
+// agrees with its top frame.
 const std::string& SeedString() {
   static const base::NoDestructor<std::string> kSeed([] {
-    std::string seed =
-        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
-            cuttle::switches::kFingerprint);
+    const auto* cl = base::CommandLine::ForCurrentProcess();
+    std::string seed = cl->GetSwitchValueASCII(cuttle::switches::kFingerprint);
+    if (seed.empty()) {
+      seed = cl->GetSwitchValueASCII(kBrowserSeedSwitch);
+    }
     return seed.empty() ? base::NumberToString(base::RandUint64()) : seed;
   }());
   return *kSeed;
@@ -110,6 +111,19 @@ const char* CanonicalEffectiveType(std::string_view value) {
 
 }  // namespace
 
+Persona GetPersona() {
+  static const Persona persona = [] {
+    const std::string platform =
+        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
+            cuttle::switches::kFingerprintPlatform);
+    if (platform == "windows") return Persona::kWindows;
+    if (platform == "macos") return Persona::kMacOS;
+    if (platform == "linux") return Persona::kLinux;
+    return Persona::kNone;
+  }();
+  return persona;
+}
+
 std::string Get() { return SeedString(); }
 
 uint64_t Hash(std::string_view key) {
@@ -137,28 +151,34 @@ uint32_t HardwareConcurrency() {
 }
 
 double DeviceMemoryGB() {
-  auto* cl = base::CommandLine::ForCurrentProcess();
-  if (cl->HasSwitch(cuttle::switches::kFingerprintDeviceMemory)) {
-    // Only a value desktop Chrome can report: ApproximatedDeviceMemory rounds
-    // to a power of two and clamps to 2..32 GiB.
-    unsigned v = 0;
-    if (base::StringToUint(
-            cl->GetSwitchValueASCII(
-                cuttle::switches::kFingerprintDeviceMemory), &v) &&
-        v >= 2 && v <= 32 && (v & (v - 1)) == 0) {
-      return v;
+  // Memoized like Screen(): navigator.deviceMemory and both Device-Memory
+  // client hints on every request read it.
+  static const double kValue = []() -> double {
+    auto* cl = base::CommandLine::ForCurrentProcess();
+    if (cl->HasSwitch(cuttle::switches::kFingerprintDeviceMemory)) {
+      // Only a value desktop Chrome can report: ApproximatedDeviceMemory rounds
+      // to a power of two and clamps to 2..32 GiB.
+      unsigned v = 0;
+      if (base::StringToUint(
+              cl->GetSwitchValueASCII(
+                  cuttle::switches::kFingerprintDeviceMemory), &v) &&
+          v >= 2 && v <= 32 && (v & (v - 1)) == 0) {
+        return v;
+      }
     }
-  }
-  static constexpr double kChoices[] = {4.0, 8.0};
-  return Pick(kChoices, "devmem");
+    // Current desktops report 16 or 32 under that 2..32 GiB clamp, and the
+    // daemon's machine tables claim the same.
+    static constexpr double kChoices[] = {16.0, 32.0};
+    return Pick(kChoices, "devmem");
+  }();
+  return kValue;
 }
 
 ScreenSize Screen() {
-  // Memoized. The command line is immutable after process start, and patch #54
-  // put this on CSS media evaluation - so an un-cached version would re-parse
-  // the switch map, allocate two std::strings and (on a seed-default launch)
-  // run a SipHash on EVERY (device-width) / (device-height) query. Same idiom
-  // as SeedString() above.
+  // Memoized like SeedString() above: patch #54 put this on CSS media
+  // evaluation, so an un-cached version would re-parse the switch map, allocate
+  // two std::strings and (on a seed-default launch) run a SipHash on EVERY
+  // (device-width) / (device-height) query.
   static const ScreenSize kValue = []() -> ScreenSize {
     auto* cl = base::CommandLine::ForCurrentProcess();
     // Consumers do signed int math, and availHeight subtracts a taskbar of up
@@ -184,18 +204,15 @@ ScreenSize Screen() {
 }
 
 double DevicePixelRatio() {
-  // Memoized for the same reason as Screen(): patch #54 reads this from
-  // Document::DevicePixelRatio(), i.e. once per srcset / image-set() selection
-  // and per DPR client hint, where returning a std::string by value each time
-  // is pure waste.
-  static const double kValue = []() -> double {
-    const std::string plat = base::CommandLine::ForCurrentProcess()
-                                 ->GetSwitchValueASCII(
-                                     cuttle::switches::kFingerprintPlatform);
-    if (plat.empty()) return 0.0;  // no persona - caller keeps the real ratio
-    return plat == "macos" ? 2.0 : 1.0;
-  }();
-  return kValue;
+  switch (GetPersona()) {
+    case Persona::kMacOS:
+      return 2.0;
+    case Persona::kWindows:
+    case Persona::kLinux:
+      return 1.0;
+    case Persona::kNone:
+      return 0.0;
+  }
 }
 
 uint32_t TaskbarHeight() {
@@ -209,10 +226,9 @@ uint32_t TaskbarHeight() {
         v < 200) {
       return v;
     }
-    const std::string plat = cl->GetSwitchValueASCII(
-        cuttle::switches::kFingerprintPlatform);
-    if (plat == "macos") return 95;
-    if (plat == "linux") return 0;
+    const Persona persona = GetPersona();
+    if (persona == Persona::kMacOS) return 95;
+    if (persona == Persona::kLinux) return 0;
     return 48;  // windows default
   }();
   return kValue;
@@ -221,8 +237,7 @@ uint32_t TaskbarHeight() {
 uint32_t MenuBarHeight() {
   // Memoized: window.screenY and every mouse and pointer event read it.
   static const uint32_t kValue = []() -> uint32_t {
-    if (base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
-            cuttle::switches::kFingerprintPlatform) != "macos") {
+    if (GetPersona() != Persona::kMacOS) {
       return 0;
     }
     // NSScreen.visibleFrame's top inset, which is what Chrome on a Mac reports:
@@ -237,66 +252,75 @@ uint32_t MenuBarHeight() {
 }
 
 NetworkQuality Network() {
-  // Raw estimator values: patch #51 hands rtt and downlink to Blink's
-  // RoundRtt()/RoundMbps(), so the page sees what stock Chrome reports (rtt a
-  // multiple of 50 up to 3000, downlink a multiple of 0.05 up to 10, both
-  // scaled per host).
-  auto* cl = base::CommandLine::ForCurrentProcess();
-  const auto& profile = NetworkProfileForName(
-      cl->GetSwitchValueASCII(cuttle::switches::kFingerprintNetworkProfile));
+  // Memoized like Screen(): patch #73 reads it for every request's client
+  // hints and patch #51 for every navigator.connection getter.
+  static const NetworkQuality kValue = []() -> NetworkQuality {
+    // Raw estimator values: patch #51 hands rtt and downlink to Blink's
+    // RoundRtt()/RoundMbps(), so the page sees what stock Chrome reports (rtt a
+    // multiple of 50 up to 3000, downlink a multiple of 0.05 up to 10, both
+    // scaled per host).
+    auto* cl = base::CommandLine::ForCurrentProcess();
+    const auto& profile = NetworkProfileForName(
+        cl->GetSwitchValueASCII(cuttle::switches::kFingerprintNetworkProfile));
 
-  NetworkQuality value = {
-      profile.connection_type,
-      nullptr,
-      profile.min_rtt_msec +
-          static_cast<uint32_t>(Hash("net.rtt") %
-                                (profile.rtt_span_msec + 1)),
-      static_cast<double>(
-          profile.min_downlink_tenths +
-          static_cast<uint32_t>(Hash("net.downlink") %
-                                (profile.downlink_span_tenths + 1))) /
-          10.0,
-  };
+    NetworkQuality value = {
+        profile.connection_type,
+        nullptr,
+        profile.min_rtt_msec +
+            static_cast<uint32_t>(Hash("net.rtt") %
+                                  (profile.rtt_span_msec + 1)),
+        static_cast<double>(
+            profile.min_downlink_tenths +
+            static_cast<uint32_t>(Hash("net.downlink") %
+                                  (profile.downlink_span_tenths + 1))) /
+            10.0,
+    };
 
-  std::string connection_type = base::ToLowerASCII(
-      cl->GetSwitchValueASCII(cuttle::switches::kFingerprintConnectionType));
-  if (const char* canonical = CanonicalConnectionType(connection_type))
-    value.connection_type = canonical;
+    std::string connection_type = base::ToLowerASCII(
+        cl->GetSwitchValueASCII(cuttle::switches::kFingerprintConnectionType));
+    if (const char* canonical = CanonicalConnectionType(connection_type))
+      value.connection_type = canonical;
 
-  unsigned rtt = 0;
-  if (base::StringToUint(
-          cl->GetSwitchValueASCII(cuttle::switches::kFingerprintRtt), &rtt) &&
-      rtt > 0 && rtt <= 5000) {
-    value.rtt_msec = rtt;
-  }
+    unsigned rtt = 0;
+    if (base::StringToUint(
+            cl->GetSwitchValueASCII(cuttle::switches::kFingerprintRtt), &rtt) &&
+        rtt > 0 && rtt <= 5000) {
+      value.rtt_msec = rtt;
+    }
 
-  // Chrome derives effectiveType from the same rtt estimate, so only an
-  // explicit --fingerprint-effective-type can make the two disagree.
-  value.effective_type = EffectiveTypeForRtt(value.rtt_msec);
-  std::string effective_type = base::ToLowerASCII(
-      cl->GetSwitchValueASCII(cuttle::switches::kFingerprintEffectiveType));
-  if (const char* canonical = CanonicalEffectiveType(effective_type))
-    value.effective_type = canonical;
+    // Chrome derives effectiveType from the same rtt estimate, so only an
+    // explicit --fingerprint-effective-type can make the two disagree.
+    value.effective_type = EffectiveTypeForRtt(value.rtt_msec);
+    std::string effective_type = base::ToLowerASCII(
+        cl->GetSwitchValueASCII(cuttle::switches::kFingerprintEffectiveType));
+    if (const char* canonical = CanonicalEffectiveType(effective_type))
+      value.effective_type = canonical;
 
-  double downlink = 0;
-  if (base::StringToDouble(
-          cl->GetSwitchValueASCII(cuttle::switches::kFingerprintDownlink),
-          &downlink) &&
-      downlink > 0 && downlink <= 10000) {
-    value.downlink_mbps = downlink;
-  }
+    double downlink = 0;
+    if (base::StringToDouble(
+            cl->GetSwitchValueASCII(cuttle::switches::kFingerprintDownlink),
+            &downlink) &&
+        downlink > 0 && downlink <= 10000) {
+      value.downlink_mbps = downlink;
+    }
 
-  return value;
+    return value;
+  }();
+  return kValue;
+}
+
+bool OptOutSwitchEnabled(std::string_view name) {
+  const std::string value =
+      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(name);
+  return value != "0" && !base::EqualsCaseInsensitiveASCII(value, "false");
 }
 
 bool NoiseEnabled() {
-  auto* cl = base::CommandLine::ForCurrentProcess();
-  if (cl->HasSwitch(cuttle::switches::kFingerprintNoise)) {
-    std::string v = cl->GetSwitchValueASCII(
-        cuttle::switches::kFingerprintNoise);
-    if (base::ToLowerASCII(v) == "false" || v == "0") return false;
-  }
-  return true;
+  // Memoized: every noised canvas readback, audio render and WebGL readPixels
+  // reads it.
+  static const bool kValue =
+      OptOutSwitchEnabled(cuttle::switches::kFingerprintNoise);
+  return kValue;
 }
 
 std::string BrandVersion() {

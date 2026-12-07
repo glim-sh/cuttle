@@ -422,7 +422,7 @@ Go:
 
 - GCM/push per-seed check-in: a product decision; rebuild.
 - FLEDGE `joinAdInterestGroup` hanging (#53 items 2-3): rebuild.
-- ICU default locale in the engine, extending 0005 (idea: clearcote 092, BSD-3), then remove `Emulation.setLocaleOverride` from [wsproxy.go](../../packages/cuttle/internal/serve/wsproxy.go). Measure `--lang` headed first; rebuild.
+- ~~ICU default locale in the engine~~ Done without a patch for 158: the daemon sets `LANGUAGE`/`LANG` at spawn and the `Emulation.setLocaleOverride` pin is gone ([decision](../knowledge/decisions/persona-locale-and-zone-come-from-the-environment.md)).
 - `canPlayType('hvc1')` on the arm64 macOS persona: low value; rebuild.
 - ThinLTO/PGO revisit: the x64 parity reason was retired at 151. A full rebuild and a longer link.
 

@@ -1,77 +1,72 @@
 ---
 type: Finding
-title: With a forced WebRTC IP, WebRTC's own DNS and media must stay inside the proxy
-description: Under --fingerprint-webrtc-ip, and for a proxied seed without it, WebRTC resolved hostname ICE servers and hostname candidates through the system resolver, a DNS leak outside the proxy; patch 0057 makes those lookups fail (forced mode, or --fingerprint-webrtc-no-local-dns, which cuttle passes for a proxied seed without a forced IP) so TURN dials the hostname through the proxy; in forced mode it also disables TURN over UDP and ICE-TCP, drops every UDP send, and leaves TURN over TCP or TLS as the only media path. A forced IP overrides any WebRTC handling policy, and cuttle's WebRTC decisions do not read the server's Chrome passthrough.
-tags: [stealth, webrtc, proxy, dns, leak]
+title: Forced WebRTC gathers a loopback host candidate and supports TURN over TCP or TLS
+description: Forced ICE confines host UDP to loopback and gathers no server-reflexive candidate. A reachable TURN server over TCP or TLS can add a relay candidate through the configured proxy.
+tags: [webrtc, proxy, dns, leak]
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: "2026-10-27T16:30:00+00:00" }
+generated: { by: codex/gpt-6, at: "2026-12-07T15:46:33Z" }
 sources:
   - id: patch
-    resource: /packages/browser/patches/0057-webrtc-fabricated-candidates.patch
-    title: Patch 0057 - WebRTC candidates at --fingerprint-webrtc-ip
+    resource: /packages/browser/patches/0057-webrtc-forced-loopback-ice.patch
+    title: Patch 0057 - forced ICE gathering and local UDP send gate
+  - id: turn
+    resource: https://webrtc.googlesource.com/src/+/fb1c41a93d92d4188f068f437d80ef2c4b50c3a9/p2p/base/turn_port.cc
+    title: TURN hostname fallback and relay candidate construction
+  - id: proxy
+    resource: https://chromium.googlesource.com/chromium/src/+/158.0.8127.107/services/network/proxy_resolving_client_socket.cc
+    title: Chromium proxy selection and tunneling for TCP clients
+  - id: posture
+    resource: /packages/browser/benches/posture.json
+    title: Recorded WebRTC candidates and STUN listener packet counts
   - id: pool
     resource: /packages/cuttle/internal/serve/pool.go
-    title: packages/cuttle/internal/serve/pool.go - proxied seed without a forced WebRTC IP
-  - id: i139
-    resource: https://github.com/glim-sh/cuttle/pull/139
-    title: "PR #139 review - server passthrough and WebRTC pins"
+    title: WebRTC flags and per-seed egress resolution
 ---
 
-# With a forced WebRTC IP, WebRTC must stay inside the proxy
+# Forced WebRTC gathers a loopback host candidate and supports TURN over TCP or TLS
 
-With `--fingerprint-webrtc-ip=<ip>` a page sees what Chrome shows without a
-camera or microphone grant: one `<uuid>.local` host candidate and one srflx at
-the forced IP, fabricated without a STUN request.[^patch] Fabricating the
-candidates is not enough. Every path by which WebRTC itself touches the
-network has to stay inside the browser's proxy, or the real network shows
-through.
+With default ICE gathering and only a STUN server configured, a page sees a UDP
+host candidate named `<uuid>.local`. The STUN server receives no Binding
+Requests, and the page gathers no server-reflexive (`srflx`) candidate. In the
+earlier capture, the silent listener counted four packets from each stock
+Chrome reference and those gathers yielded only host candidates. With the old
+patch the listener counted zero packets, yet both gathers also produced a
+`srflx`.[^patch][^posture]
 
-- **DNS.** WebRTC resolves hostnames on its own: a TURN server given by name,
-  a hostname candidate a page supplies. Those lookups went to the system
-  resolver, outside the proxy - a DNS leak a page can trigger. In forced mode
-  they now fail, and TURN dials the hostname through the proxy, which
-  resolves it at the exit.[^patch]
-- **UDP.** Every UDPPort send is dropped, so no direct connectivity check
-  reaches a peer, and TURN over UDP is disabled, since it would leave from the
-  real interface. ICE-TCP stays off because real Chrome 154 gathers no TCP
-  candidate.[^patch]
-- **Media.** TURN over TCP or TLS is the one remaining path; Chrome dials it
-  through its proxy, as `disable_non_proxied_udp` allows. With no such TURN
-  server, media cannot connect.[^patch]
+Two peer connections in one execution context share a random host name. Each
+UDP socket binds to IPv4 loopback on its own port. The other connection can
+resolve that name and port in memory and exchange ICE connectivity checks and
+data there. The send path checks the numeric destination and the set of live
+ports before passing a packet to the network service. Closing a socket or
+receiving a socket error removes its port. A STUN listener on another local
+port receives nothing. ICE-TCP and TURN over UDP are disabled.[^patch]
 
-The cost is observable: a page's own STUN server receives no binding request
-(real Chrome sends four to a silent one), yet a srflx appears. Without the
-switch nothing changes.[^patch]
+A successful allocation with `turn:host:port?transport=tcp` or `turns:host:port`
+adds a `relay` candidate at the address allocated by the TURN server. Its ICE
+protocol is `udp`, and its `relayProtocol` is `tcp` or `tls` for the
+browser-to-server hop. Under ordinary gathering its related address can
+contain the mapped address seen by the TURN server (the proxy exit on a
+proxied route). The relay can carry off-host media or data. Without a usable
+TCP/TLS TURN server, only the loopback host path is available. Under
+`iceTransportPolicy: "relay"` the page sees only successful relay allocations,
+so without one it gathers no candidates.[^patch][^turn]
 
-The DNS leak is not specific to forced mode. A proxied seed without a forced
-IP (a per-connection proxy without geoip) runs with the `disable_non_proxied_udp` policy,
-which keeps media on the proxy but still lets WebRTC resolve a page's TURN
-hostname through the system resolver - 8 local lookups on the test page, as in
-stock Chrome. `--fingerprint-webrtc-no-local-dns` makes those lookups fail the
-same way without forcing an IP; cuttle passes it next to the policy flags for
-exactly that case, and TURN over TCP still connects through the proxy. With the
-switch 0 lookups reach the resolver, without it the 8 come back.[^patch][^pool]
+The presence of `--fingerprint-webrtc-ip` selects this behavior after the
+WebRTC handling policy is applied. The browser does not parse the value.
+The launcher still derives and passes an address on its existing launch
+paths. A literal `auto` that reaches the renderer also enables forced
+mode.[^patch][^pool]
 
-## A forced IP overrides the handling policy
+In forced mode, WebRTC resolves only its own live loopback names in memory.
+For a TURN hostname, the failed lookup passes the original name to Chromium's
+proxy-resolving TCP client. An HTTP CONNECT or SOCKS5 proxy selected for that
+destination resolves the name and dials the server. Chromium honors its usual
+proxy rules, including a direct route when configured or bypassed. The
+separate `--fingerprint-webrtc-no-local-dns` switch also fails WebRTC's own
+lookups on a proxied seed using `disable_non_proxied_udp`.[^patch][^turn][^proxy][^pool]
 
-Patch 0057 applies the forced IP after the handling policy has configured the
-port allocator and resets the policy's restrictions, so with
-`--fingerprint-webrtc-ip` set the page sees the fabricated candidates whatever
-`--webrtc-ip-handling-policy` or `--force-webrtc-ip-handling-policy`
-says.[^patch] A policy flag next to a forced IP is redundant, not hiding the
-candidates. It follows that a launch which derives an exit IP for WebRTC
-overrides a policy an operator pinned, and that the policy only takes effect
-when no IP is forced.
-
-cuttle decides which WebRTC flags to add from the connection's own arguments
-and the flags it builds itself; the server's Chrome passthrough (`cuttle serve
-... -- <flags>`) is appended after them and wins in Chrome, but none of those
-decisions reads it. A passthrough `--fingerprint-webrtc-ip=auto` therefore
-reaches Chrome as the literal value, which the binary rejects, turning forced
-mode off while cuttle, having derived an IP itself, adds neither the policy
-nor `--fingerprint-webrtc-no-local-dns`. Tracked in #139.[^pool][^i139]
-
-[^pool]: packages/cuttle/internal/serve/pool.go - proxied seed without a forced WebRTC IP
-[^i139]: PR #139 review - server passthrough and WebRTC pins
-
-[^patch]: Patch 0057 - WebRTC candidates at --fingerprint-webrtc-ip
+[^patch]: [Forced-mode ICE patch](../../../packages/browser/patches/0057-webrtc-forced-loopback-ice.patch)
+[^posture]: [Recorded candidate types and listener counts](../../../packages/browser/benches/posture.json)
+[^pool]: [Seed launch and WebRTC flags](../../../packages/cuttle/internal/serve/pool.go)
+[^turn]: [WebRTC TURN port](https://webrtc.googlesource.com/src/+/fb1c41a93d92d4188f068f437d80ef2c4b50c3a9/p2p/base/turn_port.cc)
+[^proxy]: [Chromium proxy-resolving client socket](https://chromium.googlesource.com/chromium/src/+/158.0.8127.107/services/network/proxy_resolving_client_socket.cc)

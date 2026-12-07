@@ -774,19 +774,20 @@ env var and, like `--idle-timeout`, is fixed for the life of the container.
 
 **Proxy per seed:** pass an authenticated proxy on the connect URL - cuttle strips
 the inline credentials and answers the proxy `407` over CDP, so fork binaries that
-reject inline creds still work. WebRTC shows what Chrome shows without a camera
-grant - a `.local` host candidate and a srflx - with the srflx at the seed's exit
-IP (the proxy's under `geoip` or `webrtc-ip=auto`, the host's own egress for a
-direct seed), and sends no UDP packet from the real interface. Real-time media
-connects only through a TURN server over TCP or TLS, which Chrome dials through
-the proxy; a page's own STUN server can tell the srflx was never asked for. A
-proxied seed whose exit IP does not resolve pins a WebRTC handling policy
-instead, so ICE gathers nothing and WebRTC's own DNS lookups (a TURN hostname)
-fail rather than reach the local resolver. A connection's own `?proxy=` keeps
-the server's default timezone (`CUTTLE_FINGERPRINT_TIMEZONE`, else UTC) unless it
-also passes `geoip=true` or `timezone` and `locale` - set them together so the
-identity is coherent. `CUTTLE_PROXY` sets
-a server-level default for every seed, and its geo follows it without `geoip`.
+reject inline creds still work. When the seed has an exit IP (the proxy's under
+`geoip` or `webrtc-ip=auto`, the host's own egress for a direct seed), WebRTC
+shows what Chrome shows without a camera grant - one UDP host candidate named
+`<uuid>.local` - bound to loopback, with STUN, TURN over UDP and ICE-TCP off: the
+page gathers no srflx and no UDP packet leaves the real interface, and a page's
+own STUN server sees no Binding Request where stock Chrome sends some. Real-time
+media connects only through a TURN server over TCP or TLS, which Chrome dials
+through the proxy. A proxied seed whose exit IP does not resolve pins a WebRTC
+handling policy instead, so ICE gathers nothing and WebRTC's own DNS lookups (a
+TURN hostname) fail rather than reach the local resolver. A connection's own
+`?proxy=` keeps the server's default timezone (`CUTTLE_FINGERPRINT_TIMEZONE`,
+else UTC) unless it also passes `geoip=true` or `timezone` and `locale` - set
+them together so the identity is coherent. `CUTTLE_PROXY` sets a server-level
+default for every seed, and its geo follows it without `geoip`.
 
 ## Running on a server
 

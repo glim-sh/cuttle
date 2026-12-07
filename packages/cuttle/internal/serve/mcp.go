@@ -756,7 +756,7 @@ func (b cdpBrowser) screenshotFocus(ctx context.Context, marker string) (func() 
 			return nil, pageErr
 		}
 		result, readErr := conn.call(ctx, sid, "Runtime.evaluate", map[string]any{
-			"expression": fmt.Sprintf(`window[%q] === true`, marker), cdpReturnByValue: true,
+			cdpExpr: fmt.Sprintf(`window[%q] === true`, marker), cdpReturnByValue: true,
 		})
 		_, detachErr := conn.call(ctx, "", "Target.detachFromTarget", map[string]any{cdpSessionID: tabSID})
 		if readErr = errors.Join(readErr, detachErr); readErr != nil {

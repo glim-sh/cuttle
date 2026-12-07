@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -325,7 +324,7 @@ func TestBlockBrowserTeardown(t *testing.T) {
 func TestInvalidateWorld(t *testing.T) {
 	newH := func() *humanizer {
 		h := newHumanizer(context.Background(), true, nil, "", nil, nil)
-		h.worlds["S1"] = 99
+		h.worlds["S1"] = probeWorld{id: 99}
 		return h
 	}
 
@@ -377,27 +376,14 @@ func TestSwallowInjected(t *testing.T) {
 		}
 	})
 
-	// The locale collision is expected (the claim is per session, the ICU override
-	// per renderer process) so it is demoted - but ONLY for that exact pairing. A
-	// blanket swallow would hide a real injected-command failure.
-	t.Run("known locale collision is swallowed, other failures are not", func(t *testing.T) {
+	t.Run("injected failure swallowed", func(t *testing.T) {
 		t.Parallel()
-		const errFrame = `{"id":2000000000,"error":{"code":-32000,"message":%q}}`
-		for _, tc := range []struct {
-			name, method, message string
-		}{
-			{"locale collision", methodSetLocaleOverride, "Another locale override is already in effect"},
-			{"other locale failure", methodSetLocaleOverride, "Invalid locale"},
-			{"other method, same text", methodSetFocusEmulation, "Another locale override is already in effect"},
-		} {
-			ids := map[int64]string{injectedIDBase: tc.method}
-			frame := fmt.Appendf(nil, errFrame, tc.message)
-			if !swallowInjected(frame, ids) {
-				t.Errorf("%s: an injected id's response must always be swallowed", tc.name)
-			}
-			if _, ok := ids[injectedIDBase]; ok {
-				t.Errorf("%s: injected id should be discarded", tc.name)
-			}
+		ids := map[int64]string{injectedIDBase: methodSetFocusEmulation}
+		if !swallowInjected([]byte(`{"id":2000000000,"error":{"code":-32000,"message":"No target"}}`), ids) {
+			t.Error("an injected id's error response must be swallowed too")
+		}
+		if _, ok := ids[injectedIDBase]; ok {
+			t.Error("injected id should be discarded after its error response")
 		}
 	})
 
@@ -409,11 +395,9 @@ func TestSwallowInjected(t *testing.T) {
 	})
 }
 
-// Both per-page pins key off the same frame: focus emulation (so a background tab
-// keeps compositing and a driver's rAF-based actionability wait cannot hang) and
-// the ICU/Intl locale (the fork's --fingerprint-locale moves navigator.language
-// but not ICU's default, so Intl keeps reporting en-US).
-func TestAttachedPagePins(t *testing.T) {
+// The per-page focus pin keys off Target.attachedToTarget, so a background tab
+// keeps compositing and a driver's rAF-based actionability wait cannot hang.
+func TestAttachedPagePin(t *testing.T) {
 	t.Parallel()
 
 	attached := func(targetType, sessionID string) []byte {
@@ -432,7 +416,7 @@ func TestAttachedPagePins(t *testing.T) {
 		t.Parallel()
 		for _, tt := range []string{"service_worker", "worker", "browser"} {
 			if got := attachedPageSession(attached(tt, "S1")); got != "" {
-				t.Errorf("%s: the pins are page-only, got %q", tt, got)
+				t.Errorf("%s: the pin is page-only, got %q", tt, got)
 			}
 		}
 	})
@@ -447,7 +431,7 @@ func TestAttachedPagePins(t *testing.T) {
 	t.Run("unrelated frame skipped", func(t *testing.T) {
 		t.Parallel()
 		if got := attachedPageSession([]byte(`{"id":7,"result":{}}`)); got != "" {
-			t.Errorf("only attachedToTarget triggers the pins, got %q", got)
+			t.Errorf("only attachedToTarget triggers the pin, got %q", got)
 		}
 	})
 
@@ -474,17 +458,6 @@ func TestAttachedPagePins(t *testing.T) {
 		out := decode(t, dispatchCmd(injectedIDBase, methodSetFocusEmulation, "", map[string]any{"enabled": true}))
 		if _, ok := out["sessionId"]; ok {
 			t.Errorf("a direct page session must not carry a sessionId: %v", out)
-		}
-	})
-
-	t.Run("locale pinned to the seed locale", func(t *testing.T) {
-		t.Parallel()
-		out := decode(t, dispatchCmd(injectedIDBase, methodSetLocaleOverride, "S1", map[string]any{keyLocale: "pt-PT"}))
-		if out["method"] != "Emulation.setLocaleOverride" || out["sessionId"] != "S1" {
-			t.Fatalf("cmd=%v", out)
-		}
-		if got := out["params"].(map[string]any)["locale"]; got != "pt-PT" {
-			t.Errorf("locale=%v, want pt-PT", got)
 		}
 	})
 }
@@ -724,7 +697,7 @@ func TestPinGateHoldsNavigateUntilPinAnswered(t *testing.T) {
 	}
 }
 
-// TestPinGateExpires: a gate whose pins never answer (the tab closed or crashed
+// TestPinGateExpires: a gate whose pin never answers (the tab closed or crashed
 // inside the window) must not stay armed - every later frame would pay its decode.
 func TestPinGateExpires(t *testing.T) {
 	t.Parallel()
