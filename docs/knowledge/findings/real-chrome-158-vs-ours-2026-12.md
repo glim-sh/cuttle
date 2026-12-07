@@ -1,11 +1,11 @@
 ---
 type: Finding
 title: Real Chrome 158 vs our build, December 2026 - which differences the build causes and which CDP causes
-description: Side-by-side probes of real Chrome 158.0.8127.108 on Windows 11 and macOS against our build under both personas - the 158 build removes the 156 build's Math.tanh host libm bits, gzip OS byte, Blob native endings, instant WebGL renderer reads, built-in AI answers, client hints that disagree with JS, macOS text-canvas first-read mismatch, unconnectable in-page WebRTC pair and missing WEBGL_shader_pixel_local_storage; the Windows persona's C:/x URL parse, the macOS stroked-shape first read, STUN silence, slower macOS GPU round trips, hidden Topics and Fenced Frames names and botstop's Widevine and shader-timing signals remain; the CDP-caused differences (empty window.onerror source under Runtime.enable, pointer pressure 0 without force, the CDP timezone and locale overrides) real Chrome shows too.
+description: Side-by-side probes of real Chrome 158.0.8127.108 on Windows 11 and macOS against our build under both personas - the 158 build removes the 156 build's Math.tanh host libm bits, gzip OS byte, Blob native endings, instant WebGL renderer reads, built-in AI answers, client hints that disagree with JS, macOS text-canvas first-read mismatch, unconnectable in-page WebRTC pair and missing WEBGL_shader_pixel_local_storage; the Windows persona's C:/x URL parse, the macOS stroked-shape first read, STUN silence, slower macOS GPU round trips and botstop's Widevine and shader-timing signals remain; the CDP-caused differences (empty window.onerror source under Runtime.enable, pointer pressure 0 without force, the CDP timezone and locale overrides) real Chrome shows too.
 tags: [stealth, fingerprint, measurement, chrome-158, cdp, persona]
 status: stable
 stale_after: "2027-03-01T00:00:00+00:00"
-generated: { by: claude-code/opus-5-5, at: "2026-12-07T20:04:00Z" }
+generated: { by: claude-code/opus-5-5, at: "2026-12-07T20:22:00Z" }
 sources:
   - id: probes
     resource: "/packages/browser/benches/probes.py (PROBES and the CDP-driven ACTIONS, run by probes.run) and /packages/browser/benches/realref.py"
@@ -13,6 +13,9 @@ sources:
   - id: capture
     resource: "Measurement session on 2026-12-07 (session record): realref.py on real Chrome 158.0.8127.108 on an unlocked Windows 11 console and on a Mac, fresh profiles; the same probes on the cuttle release image with the 156 binary, Windows persona on linux/amd64 and macOS persona on linux/arm64"
     title: 2026-12-07 four-way capture
+  - id: seeded
+    resource: "Measurement on 2026-12-07 (session record): real Chrome 158.0.8127.108 on Windows 11 and on macOS, each launched once on a fresh profile and once on a fresh profile given a copy of the everyday profile's variations seed files (Local State, VariationsSeedV2, VariationsSafeSeedV2)"
+    title: Seeded vs fresh real Chrome 158
   - id: posture
     resource: /packages/browser/benches/posture.json
     title: Posture checkpoint - real Chrome 158.0.8127.108 against the 158.0.8127.107 build, both personas
@@ -123,15 +126,6 @@ result below is sorted by cause.
   the round trip, the renderer string included, runs at 3.4-8 calls/ms
   against 17.4-23.2 on real Mac. The renderer is no slower than the numeric
   caps, so the gap is the round trip's speed, not an answer from memory.[^posture]
-- **Topics and Fenced Frames names.** Real Chrome 158 on a fresh profile
-  exposes `document.browsingTopics`, the `browsing-topics` and
-  `interest-cohort` policy features, `Fence`, `FencedFrameConfig`,
-  `HTMLFencedFrameElement` and `window.fence`; the 158 build hides them under
-  both personas, because patch 0069 applies the defaults that the desktop
-  variations seed's deprecation studies set. Every other window, navigator,
-  document, feature-policy and permission name matches. Which of these an
-  established real profile that has received a seed shows was not
-  measured.[^capture][^posture][^p69]
 - **botstop v13.0** scores ours SUSPICIOUS where real Chrome 158 scores 0:
   18 on the Windows persona (`noWidevine`), 43 on the macOS persona
   (`noWidevine` 18, `softwareGpuTiming` 25). The build ships no Widevine CDM,
@@ -154,6 +148,16 @@ result below is sorted by cause.
 
 ## Same as real Chrome in both builds
 
+- **Topics and Fenced Frames names follow the variations seed.** Real Chrome
+  158 with its variations seed hides `document.browsingTopics`, the
+  `browsing-topics` and `interest-cohort` policy features, `Fence` and
+  `HTMLFencedFrameElement`, on Windows and macOS alike, and so does the 158
+  build under both personas through patch 0069. The same Chrome on a fresh
+  profile, before any seed arrives, exposes them, so a reference captured on a
+  fresh profile without the seed shows a difference real users do not. Every
+  other window, navigator, document, feature-policy and permission name
+  matches.[^seeded][^posture][^p69]
+
 `failIfMajorPerformanceCaveat` contexts, `navigator.globalPrivacyControl`
 (absent on fresh profiles), and sample rate and base latency per persona.[^capture][^posture]
 CreepJS rates the 158 build as it rates real Chrome 158: headless and
@@ -167,6 +171,7 @@ same keys.[^posture]
 [^p16]: Patch 0016 - spoofed WebGL answers still make the stock GPU query; pixel local storage on WebGL2
 [^p55]: Patch 0055 - the macOS persona reproduces Graphite's first-read conversion
 [^p57]: Patch 0057 - forced-mode loopback ICE, STUN and TURN over UDP off
+[^seeded]: Seeded vs fresh real Chrome 158
 [^p69]: Patch 0069 - the variations seed's Topics, Attribution Reporting and Fenced Frames defaults
 [^p70]: Patch 0070 - the persona's gzip OS byte and Blob native line endings
 [^p71]: Patch 0071 - the persona OS's Math.tanh bits on the measured inputs
