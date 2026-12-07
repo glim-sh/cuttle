@@ -1,7 +1,7 @@
 # cuttle-stealth-chromium patch #60 - WebGPU never exposes a software adapter
 # or a Linux canvas format under a persona.
 #
-# Source: chromium 154.0.8037.57
+# Source: chromium 158.0.8127.107 (ungoogled-chromium applied)
 #   third_party/blink/renderer/modules/webgpu/gpu.cc
 #
 # Patch #49 makes GPUAdapterInfo name the persona's GPU, but a CPU (SwiftShader)
@@ -13,7 +13,7 @@
 diff --git a/third_party/blink/renderer/modules/webgpu/gpu.cc b/third_party/blink/renderer/modules/webgpu/gpu.cc
 --- a/third_party/blink/renderer/modules/webgpu/gpu.cc
 +++ b/third_party/blink/renderer/modules/webgpu/gpu.cc
-@@ -6,11 +6,13 @@
+@@ -6,6 +6,7 @@
  
  #include <utility>
  
@@ -21,20 +21,27 @@ diff --git a/third_party/blink/renderer/modules/webgpu/gpu.cc b/third_party/blin
  #include "base/feature_list.h"
  #include "base/metrics/histogram_macros.h"
  #include "base/notreached.h"
- #include "base/synchronization/waitable_event.h"
+@@ -13,6 +14,8 @@
  #include "gpu/command_buffer/client/webgpu_interface.h"
-+#include "chrome/common/cuttle_fingerprint_switches.h"
  #include "gpu/config/gpu_finch_features.h"
  #include "mojo/public/cpp/bindings/remote.h"
++#include "third_party/blink/common/cuttle_fingerprint_switches.h"
++#include "third_party/blink/common/cuttle_seed.h"
  #include "third_party/blink/public/common/thread_safe_browser_interface_broker_proxy.h"
-@@ -50,6 +52,14 @@
+ #include "third_party/blink/public/mojom/gpu/gpu.mojom-blink.h"
+ #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-shared.h"
+@@ -50,6 +53,18 @@
  
  namespace {
  
 +bool CuttleHasPersona() {
++  const auto persona = cuttle::seed::GetPersona();
++  if (persona == cuttle::seed::Persona::kLinux) {
++    return false;
++  }
 +  const base::CommandLine* cl = base::CommandLine::ForCurrentProcess();
 +  return cl->HasSwitch(cuttle::switches::kFingerprint) ||
-+         cl->HasSwitch(cuttle::switches::kFingerprintPlatform) ||
++         persona != cuttle::seed::Persona::kNone ||
 +         cl->HasSwitch(cuttle::switches::kFingerprintGpuVendor) ||
 +         cl->HasSwitch(cuttle::switches::kFingerprintGpuRenderer);
 +}
@@ -42,7 +49,7 @@ diff --git a/third_party/blink/renderer/modules/webgpu/gpu.cc b/third_party/blin
  [[maybe_unused]] void AddConsoleWarning(ExecutionContext* execution_context,
                                          const char* message) {
    if (execution_context) {
-@@ -197,10 +207,20 @@
+@@ -197,10 +212,20 @@
        std::to_underlying(wgpu::RequestAdapterStatus::Error) + 1);
  
    switch (status) {
@@ -64,7 +71,7 @@ diff --git a/third_party/blink/renderer/modules/webgpu/gpu.cc b/third_party/blin
  
      // Note: requestAdapter never rejects, but we print a console warning if
      // there are error messages.
-@@ -397,6 +417,11 @@
+@@ -397,6 +422,11 @@
  }
  
  V8GPUTextureFormat GPU::getPreferredCanvasFormat() {

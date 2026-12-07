@@ -47,7 +47,7 @@ extern const char kFingerprintGpuRenderer[];
 // navigator.hardwareConcurrency. Positive int.
 extern const char kFingerprintHardwareConcurrency[];
 
-// navigator.deviceMemory in GB. Member of {0.25, 0.5, 1, 2, 4, 8}.
+// navigator.deviceMemory override in GiB. Accepts powers of two from 2 to 32.
 extern const char kFingerprintDeviceMemory[];
 
 // screen.width. Positive int.

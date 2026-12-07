@@ -1,6 +1,6 @@
 # cuttle stealth-chromium patch #52 - persona speechSynthesis voice list.
 #
-# Source: chromium 151.0.7922.137
+# Source: chromium 158.0.8127.107 (ungoogled-chromium applied)
 #   third_party/blink/renderer/modules/speech/speech_synthesis.cc
 #   third_party/blink/renderer/modules/speech/speech_synthesis.h
 #
@@ -33,21 +33,22 @@
 # overridden to de-DE still reports Samantha/en-US on macOS and Microsoft
 # David/en-US on Windows. A locale-matched default would be less realistic.
 #
-# Gated on fingerprint mode; --fingerprint-voices=false opts out.
+# Windows and macOS voice lists are opt-out. Linux uses system voices.
 diff --git a/third_party/blink/renderer/modules/speech/speech_synthesis.cc b/third_party/blink/renderer/modules/speech/speech_synthesis.cc
 --- a/third_party/blink/renderer/modules/speech/speech_synthesis.cc
 +++ b/third_party/blink/renderer/modules/speech/speech_synthesis.cc
-@@ -27,7 +27,9 @@
+@@ -27,7 +27,10 @@
  
  #include <tuple>
  
 +#include "base/command_line.h"
  #include "build/build_config.h"
 +#include "third_party/blink/common/cuttle_fingerprint_switches.h"
++#include "third_party/blink/common/cuttle_seed.h"
  #include "third_party/blink/public/common/thread_safe_browser_interface_broker_proxy.h"
  #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
  #include "third_party/blink/public/platform/platform.h"
-@@ -44,12 +46,297 @@
+@@ -44,12 +47,291 @@
  #include "third_party/blink/renderer/modules/speech/speech_synthesis_event.h"
  #include "third_party/blink/renderer/modules/speech/speech_synthesis_voice.h"
  #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
@@ -56,9 +57,9 @@ diff --git a/third_party/blink/renderer/modules/speech/speech_synthesis.cc b/thi
  namespace blink {
  
  const char SpeechSynthesis::kSupplementName[] = "SpeechSynthesis";
- 
++
 +namespace {
- 
++
 +// cuttle #52: persona speech-synthesis voice list.
 +//
 +// A container has no speech-dispatcher, and the Google network voices ship in a
@@ -290,22 +291,16 @@ diff --git a/third_party/blink/renderer/modules/speech/speech_synthesis.cc b/thi
 +    {"Zuzana", "cs-CZ", true},
 +};
 +bool CuttlePersonaVoicesEnabled() {
-+  auto* cl = base::CommandLine::ForCurrentProcess();
-+  if (!cl->HasSwitch(cuttle::switches::kFingerprint) &&
-+      !cl->HasSwitch(cuttle::switches::kFingerprintPlatform)) {
++  const auto persona = cuttle::seed::GetPersona();
++  if (persona == cuttle::seed::Persona::kLinux ||
++      (persona == cuttle::seed::Persona::kNone &&
++       !base::CommandLine::ForCurrentProcess()->HasSwitch(
++           cuttle::switches::kFingerprint))) {
 +    return false;
 +  }
-+  // Opt-out, mirroring --fingerprint-noise: absent means on.
-+  const std::string value =
-+      cl->GetSwitchValueASCII(cuttle::switches::kFingerprintVoices);
-+  return value != "false" && value != "0";
++  return cuttle::seed::OptOutSwitchEnabled(cuttle::switches::kFingerprintVoices);
 +}
-+
-+bool CuttlePersonaIsMacOS() {
-+  return base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
-+             cuttle::switches::kFingerprintPlatform) == "macos";
-+}
-+
+ 
 +template <size_t N>
 +void CuttleAppendVoices(Vector<mojom::blink::SpeechSynthesisVoicePtr>& out,
 +                       const CuttleVoice (&table)[N]) {
@@ -320,7 +315,7 @@ diff --git a/third_party/blink/renderer/modules/speech/speech_synthesis.cc b/thi
 +    out.push_back(std::move(voice));
 +  }
 +}
-+
+ 
 +// Measured on both references, at every stage including the transient
 +// Windows one: exactly one voice carries default, and it is always the first
 +// entry of the list as it currently stands. Deriving it here rather than
@@ -345,7 +340,7 @@ diff --git a/third_party/blink/renderer/modules/speech/speech_synthesis.cc b/thi
  SpeechSynthesis* SpeechSynthesis::speechSynthesis(LocalDOMWindow& window) {
    SpeechSynthesis* synthesis =
        Supplement<LocalDOMWindow>::From<SpeechSynthesis>(window);
-@@ -89,9 +376,49 @@
+@@ -89,9 +371,49 @@
      voice_list_.push_back(
          MakeGarbageCollected<SpeechSynthesisVoice>(std::move(mojom_voice)));
    }
@@ -358,16 +353,16 @@ diff --git a/third_party/blink/renderer/modules/speech/speech_synthesis.cc b/thi
 +    CuttleInstallPersonaVoices();
 +    return;
 +  }
-+  VoicesDidChange();
-+}
-+
+   VoicesDidChange();
+ }
+ 
 +// cuttle #52: measured delivery order. macOS dispatched a single
 +// voiceschanged carrying the system voices followed by the network voices.
 +// Windows dispatched twice - the network voices first, then again once SAPI had
 +// enumerated its locals, which land ahead of them in the final list.
 +void SpeechSynthesis::CuttleInstallPersonaVoices() {
 +  Vector<mojom::blink::SpeechSynthesisVoicePtr> voices;
-+  if (CuttlePersonaIsMacOS()) {
++  if (cuttle::seed::GetPersona() == cuttle::seed::Persona::kMacOS) {
 +    CuttleAppendVoices(voices, kCuttleMacLocalVoices);
 +    CuttleAppendVoices(voices, kCuttleRemoteVoices);
 +    CuttlePublishVoices(voice_list_, std::move(voices));
@@ -376,14 +371,14 @@ diff --git a/third_party/blink/renderer/modules/speech/speech_synthesis.cc b/thi
 +  }
 +  CuttleAppendVoices(voices, kCuttleRemoteVoices);
 +  CuttlePublishVoices(voice_list_, std::move(voices));
-   VoicesDidChange();
++  VoicesDidChange();
 +  GetSupplementable()
 +      ->GetTaskRunner(TaskType::kMiscPlatformAPI)
 +      ->PostTask(FROM_HERE,
 +                 BindOnce(&SpeechSynthesis::CuttleAppendLocalVoices,
 +                          WrapWeakPersistent(this)));
- }
- 
++}
++
 +void SpeechSynthesis::CuttleAppendLocalVoices() {
 +  Vector<mojom::blink::SpeechSynthesisVoicePtr> voices;
 +  CuttleAppendVoices(voices, kCuttleWinLocalVoices);
