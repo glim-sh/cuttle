@@ -220,13 +220,14 @@ if n != 1 and f"GSUTIL_DEFAULT_PATH = {system_gsutil!r}" not in text:
     sys.exit("download_from_google_storage.py: GSUTIL_DEFAULT_PATH shape changed; cannot redirect gsutil")
 # The venv gsutil must run on its own shebang: any interpreter depot_tools puts in
 # front of it (vpython3 up to 156, its own sys.executable from 158) lacks gslib.
-direct = 0
 for old, new in (("cmd = [self.VPYTHON3, self.path]", "cmd = [self.path]"),
                  ("return [sys.executable, self.path]", "return [self.path]"),
                  ("return [self.VPYTHON3, self.path]", "return [self.path]")):
-    direct += text.count(old)
     text = text.replace(old, new)
-if direct == 0 and "[self.path]" not in text:
+# A partly changed shape rewrites one command and leaves another with an
+# interpreter in front, so check what is left, not what was replaced. An
+# already rewritten file passes, which keeps a warm re-prep idempotent.
+if "[self.path]" not in text or re.search(r"\[[^\]\n]*,\s*self\.path\b", text):
     sys.exit("download_from_google_storage.py: gsutil command shape changed; cannot run the venv gsutil directly")
 path.write_text(text)
 print(f"download_from_google_storage.py: GSUTIL_DEFAULT_PATH={system_gsutil}, direct_exec=True")
@@ -721,10 +722,18 @@ if [[ "$(cat "$PREPARED" 2>/dev/null)" != "$(prep_identity)" ]]; then
 fi
 
 # Stage 6: build ----------------------------------------------------------------
+# A cache-warming build (empty series) only warms out/ and sccache: it stops after
+# ninja, so it neither removes the last real artifact nor packages an unpatched
+# binary under the release name (arm64 is never smoked, so nothing else stops it).
+shopt -s nullglob
+stealth_series=("$PATCHES"/0*.patch)
+shopt -u nullglob
 # Drop the previous artifact first: a failed build must not leave an older
 # tarball and checksum in $OUT looking like this run's output.
 ARTIFACT="$OUT/stealth-chromium-linux-${TARGET_CPU}.tar.gz"
-rm -f "$ARTIFACT" "$ARTIFACT.tmp" "$ARTIFACT.sha256"
+if [[ ${#stealth_series[@]} -gt 0 ]]; then
+  rm -f "$ARTIFACT" "$ARTIFACT.tmp" "$ARTIFACT.sha256"
+fi
 echo "[browser-build] Building (multi-hour step)..."
 cd build/src
 mkdir -p "$OUT_DIR"
@@ -852,6 +861,11 @@ ninja -C "$OUT_DIR" -j "$(nproc)" -k 0 chrome || {
 }
 
 [[ "$USE_SCCACHE" == "1" ]] && sccache --show-stats || true
+
+if [[ ${#stealth_series[@]} -eq 0 ]]; then
+  echo "[browser-build] Cache-warming build done (empty patch series): not smoked, not packaged."
+  exit 0
+fi
 
 # Stage 7: package --------------------------------------------------------------
 echo "[browser-build] Packaging..."
