@@ -8,7 +8,7 @@ stale_after: "2027-03-01T00:00:00+00:00"
 generated: { by: claude-code/claude-opus-5-5, at: "2026-12-07T16:40:00+00:00" }
 sources:
   - id: probes
-    resource: "/packages/browser/benches/probes.py (commit feat(benches): add 158 measurement probes to the posture harness) and /packages/browser/benches/realref.py"
+    resource: "/packages/browser/benches/probes.py (PROBES and the CDP-driven ACTIONS, run by probes.run) and /packages/browser/benches/realref.py"
     title: The probes that produced every number below
   - id: capture
     resource: "Measurement session on 2026-12-07 (session record): realref.py on real Chrome 158.0.8127.108 on an unlocked Windows 11 console and on a Mac, fresh profiles; the same probes on the cuttle release image with the 156 binary, Windows persona on linux/amd64 and macOS persona on linux/arm64"

@@ -818,8 +818,9 @@ WEBRTC_FORCED_IP = "203.0.113.7"
 
 
 def _webrtc_gather_js(ice_url: str) -> str:
-    """Two peer connections in turn: Chrome's mDNS responder keeps one name per
-    address, so both must report the same .local host. 4 s each keeps both
+    """Two peer connections in turn: in forced mode patch 0057 names the .local
+    host itself, once per execution context (its peer connections share one
+    socket factory), so both must report the same name. 4 s each keeps both
     inside cdp_eval's 10 s socket timeout."""
     return """
     (async () => {

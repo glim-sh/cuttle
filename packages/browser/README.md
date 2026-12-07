@@ -568,8 +568,8 @@ warm cache volume keeps a rebuild to minutes.
    sinks at stock sizing, as real 156 does. A clean apply still says nothing
    about ungoogled's own series: on 156 it dropped
    `managed_profile_creation_controller.cc` from the build while a new test-only
-   caller stayed, and only the final `chrome` link failed. `0068` drops that
-   caller.
+   caller stayed, and only the final `chrome` link failed. `0068` dropped
+   that caller on 156 only; ungoogled 158 removes it itself.
 
 3. **Build both targets** (see Build above). x64 is gated on the build host by
    `validate/smoke.py` before it is packaged; arm64 cannot be executed there at
