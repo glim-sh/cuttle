@@ -498,7 +498,7 @@ def creepjs(s: Session) -> None:
 # fires 4 of them.
 REFERENCE = {
     "macos": {
-        "source": "real Chrome 156.0.8078.47 / macOS / headed",
+        "source": "real Chrome 158.0.8127.108 / macOS / headed",
         "headlessRating": 0,
         "stealthRating": 0,
         "likeHeadlessRating": 25,
@@ -508,7 +508,7 @@ REFERENCE = {
         "lies": set(),
     },
     "windows": {
-        "source": "real Chrome 156.0.8078.47 / Windows 11 / headed",
+        "source": "real Chrome 158.0.8127.108 / Windows 11 / headed",
         "headlessRating": 0,
         "stealthRating": 0,
         "likeHeadlessRating": 19,
