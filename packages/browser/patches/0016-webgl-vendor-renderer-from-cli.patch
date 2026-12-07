@@ -6,7 +6,7 @@
 # included). It skips transparent and flat pixels, so a clear reads back exact.
 # A WebGL2 read into a PIXEL_PACK buffer is not noised.
 #
-# Source: chromium 154.0.8037.57
+# Source: chromium 158.0.8127.107 (ungoogled-chromium applied)
 #   third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
 #   third_party/blink/renderer/modules/webgl/cuttle_webgl_caps.h (new)
 #
@@ -16,6 +16,14 @@
 # extension-gated cases still gate), getShaderPrecisionFormat, and a hide-only
 # extension filter in ExtensionSupportedAndAllowed, the one gate that both
 # getSupportedExtensions and getExtension pass through.
+#
+# Every spoofed answer still issues the query the stock path would and drops
+# its result: GetString (VERSION, SHADING_LANGUAGE_VERSION, UNMASKED_*), the
+# Get*v in the helpers, GetShaderPrecisionFormat, MaxColorAttachments and
+# MaxDrawBuffers, and the tracker's own Supported() before the extension
+# filter. Stock GetString is a synchronous GPU-process round trip (about 10
+# reads/ms); an answer from memory alone runs 440-7000/ms, which a getParameter
+# timing loop flags.
 #
 # 151 rebase: the previous revision used context-free hunks (@@ -N,0 +M,K @@),
 # which always apply cleanly because there is nothing to match - so they
@@ -41,10 +49,11 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
  #include "base/feature_list.h"
  #include "base/memory/scoped_refptr.h"
  #include "base/metrics/histogram_functions.h"
-@@ -205,6 +210,144 @@
+@@ -206,6 +211,144 @@
+ unsigned WebGLRenderingContextBase::max_active_webgl_contexts_on_worker_ = 0;
  
  namespace {
- 
++
 +struct CuttleGpuPoolEntry {
 +  const char* platform;
 +  const char* vendor;
@@ -182,39 +191,44 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
 +    }
 +  }
 +}
-+
+ 
  enum class WebGLANGLEImplementation {
    // These values are persisted to logs. Entries should not be renumbered and
-   // numeric values should never be reused.
-@@ -3837,6 +3980,8 @@
-   if (!tracker->Supported(this))
+@@ -3933,6 +4076,8 @@
      return false;
    if (disabled_extensions_.Contains(String(tracker->ExtensionName())))
-+    return false;
-+  if (!cuttle::webgl::ExtensionAllowed(tracker->ExtensionName(), IsWebGL2()))
      return false;
++  if (!cuttle::webgl::ExtensionAllowed(tracker->ExtensionName(), IsWebGL2()))
++    return false;
    return true;
  }
-@@ -4122,6 +4267,9 @@
+ 
+@@ -4217,6 +4362,13 @@
      case GL_SCISSOR_TEST:
        return GetBooleanParameter(script_state, pname);
      case GL_SHADING_LANGUAGE_VERSION:
-+      if (CuttleHasFingerprint())
++      if (CuttleHasFingerprint()) {
++        // The stock query is a synchronous GPU-process round trip; an answer
++        // from memory alone is ~100x faster, which a timing loop detects.
++        ContextGL()->GetString(GL_SHADING_LANGUAGE_VERSION);
 +        return WebGLAny(script_state,
 +                        String(CuttlePickGpu().shading_language_version));
++      }
        return WebGLAny(
            script_state,
            StrCat({"WebGL GLSL ES 1.0 (",
-@@ -4184,6 +4332,8 @@
+@@ -4279,6 +4431,10 @@
      case GL_VENDOR:
        return WebGLAny(script_state, String("WebKit"));
      case GL_VERSION:
-+      if (CuttleHasFingerprint())
++      if (CuttleHasFingerprint()) {
++        ContextGL()->GetString(GL_VERSION);
 +        return WebGLAny(script_state, String(CuttlePickGpu().gl_version));
++      }
        return WebGLAny(
            script_state,
            StrCat({"WebGL 1.0 (", String(ContextGL()->GetString(GL_VERSION)),
-@@ -4198,10 +4348,20 @@
+@@ -4293,28 +4449,51 @@
            GL_INVALID_ENUM, "getParameter",
            "invalid parameter name, OES_standard_derivatives not enabled");
        return ScriptValue::CreateNull(script_state->GetIsolate());
@@ -223,6 +237,10 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
        if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
 -        if (base::FeatureList::IsEnabled(blink::features::kSpoofWebGLInfo))
 -          return WebGLAny(script_state, String(blink::features::kSpoofWebGLRendererParam.Get()));
+-        return WebGLAny(script_state,
+-                        String(ContextGL()->GetString(GL_RENDERER)));
++        // Queried before any spoof, so every answer pays the stock round trip.
++        const GLubyte* gpu_renderer = ContextGL()->GetString(GL_RENDERER);
 +        std::string cuttle_v =
 +            base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
 +                cuttle::switches::kFingerprintGpuRenderer);
@@ -235,10 +253,9 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
 +          if (CuttleNonBlankFeatureParam(feature_v))
 +            return WebGLAny(script_state, String(feature_v.c_str()));
 +        }
-         return WebGLAny(script_state,
-                         String(ContextGL()->GetString(GL_RENDERER)));
++        return WebGLAny(script_state, String(gpu_renderer));
        }
-@@ -4209,10 +4369,21 @@
+       SynthesizeGLError(
            GL_INVALID_ENUM, "getParameter",
            "invalid parameter name, WEBGL_debug_renderer_info not enabled");
        return ScriptValue::CreateNull(script_state->GetIsolate());
@@ -248,6 +265,9 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
        if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
 -        if (base::FeatureList::IsEnabled(blink::features::kSpoofWebGLInfo))
 -          return WebGLAny(script_state, String(blink::features::kSpoofWebGLVendorParam.Get()));
+-        return WebGLAny(script_state,
+-                        String(ContextGL()->GetString(GL_VENDOR)));
++        const GLubyte* gpu_vendor = ContextGL()->GetString(GL_VENDOR);
 +        std::string cuttle_v =
 +            base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
 +                cuttle::switches::kFingerprintGpuVendor);
@@ -260,10 +280,9 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
 +          if (CuttleNonBlankFeatureParam(feature_v))
 +            return WebGLAny(script_state, String(feature_v.c_str()));
 +        }
-         return WebGLAny(script_state,
-                         String(ContextGL()->GetString(GL_VENDOR)));
++        return WebGLAny(script_state, String(gpu_vendor));
        }
-@@ -4220,6 +4391,7 @@
+       SynthesizeGLError(
            GL_INVALID_ENUM, "getParameter",
            "invalid parameter name, WEBGL_debug_renderer_info not enabled");
        return ScriptValue::CreateNull(script_state->GetIsolate());
@@ -271,15 +290,17 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
      case GL_VERTEX_ARRAY_BINDING_OES:  // OES_vertex_array_object
        if (ExtensionEnabled(kOESVertexArrayObjectName) || IsWebGL2()) {
          if (!bound_vertex_array_object_->IsDefaultObject())
-@@ -4283,15 +4455,23 @@
+@@ -4378,15 +4557,27 @@
            "invalid parameter name, WEBGL_blend_func_extended not enabled");
        return ScriptValue::CreateNull(script_state->GetIsolate());
      case GL_MAX_COLOR_ATTACHMENTS_EXT:  // EXT_draw_buffers BEGIN
 -      if (ExtensionEnabled(kWebGLDrawBuffersName) || IsWebGL2())
 +      if (ExtensionEnabled(kWebGLDrawBuffersName) || IsWebGL2()) {
 +        int64_t cuttle_v0, cuttle_v1;
-+        if (cuttle::webgl::LookupCap(pname, &cuttle_v0, &cuttle_v1))
++        if (cuttle::webgl::LookupCap(pname, &cuttle_v0, &cuttle_v1)) {
++          MaxColorAttachments();
 +          return WebGLAny(script_state, static_cast<GLint>(cuttle_v0));
++        }
          return WebGLAny(script_state, MaxColorAttachments());
 +      }
        SynthesizeGLError(
@@ -290,14 +311,16 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
 -      if (ExtensionEnabled(kWebGLDrawBuffersName) || IsWebGL2())
 +      if (ExtensionEnabled(kWebGLDrawBuffersName) || IsWebGL2()) {
 +        int64_t cuttle_v0, cuttle_v1;
-+        if (cuttle::webgl::LookupCap(pname, &cuttle_v0, &cuttle_v1))
++        if (cuttle::webgl::LookupCap(pname, &cuttle_v0, &cuttle_v1)) {
++          MaxDrawBuffers();
 +          return WebGLAny(script_state, static_cast<GLint>(cuttle_v0));
++        }
          return WebGLAny(script_state, MaxDrawBuffers());
 +      }
        SynthesizeGLError(
            GL_INVALID_ENUM, "getParameter",
            "invalid parameter name, WEBGL_draw_buffers not enabled");
-@@ -4514,6 +4694,11 @@
+@@ -4609,6 +4800,11 @@
    GLint precision = 0;
    ContextGL()->GetShaderPrecisionFormat(shader_type, precision_type, range,
                                          &precision);
@@ -309,7 +332,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
    return MakeGarbageCollected<WebGLShaderPrecisionFormat>(range[0], range[1],
                                                            precision);
  }
-@@ -5359,6 +5544,32 @@
+@@ -5456,6 +5652,32 @@
        return;
      }
      ContextGL()->ReadPixels(x, y, width, height, format, type, data);
@@ -342,7 +365,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
    }
  }
  
-@@ -7999,6 +8210,9 @@
+@@ -8042,6 +8264,9 @@
    if (!isContextLost()) {
      ContextGL()->GetFloatv(pname, &value);
    }
@@ -352,7 +375,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
    return WebGLAny(script_state, value);
  }
  
-@@ -8021,6 +8235,9 @@
+@@ -8064,6 +8289,9 @@
          break;
      }
    }
@@ -362,7 +385,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
    return WebGLAny(script_state, value);
  }
  
-@@ -8048,6 +8265,11 @@
+@@ -8091,6 +8319,11 @@
    std::array<GLfloat, 4> value = {0};
    if (!isContextLost())
      ContextGL()->GetFloatv(pname, value.data());
@@ -374,7 +397,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
    unsigned length = 0;
    switch (pname) {
      case GL_ALIASED_POINT_SIZE_RANGE:
-@@ -8072,6 +8294,11 @@
+@@ -8115,6 +8348,11 @@
    std::array<GLint, 4> value = {0};
    if (!isContextLost())
      ContextGL()->GetIntegerv(pname, value.data());
