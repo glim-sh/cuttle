@@ -15,14 +15,14 @@ reference box has no websocket-client and should not need one.
 
 Usage: realref.py [--json out.json]
 
-Copy probes.py alongside it: the probe JS is shared with detect.py.
+Copy probes.py alongside it: the probe JS, BOTSTOP_JS and scrub are shared with
+detect.py.
 """
 from __future__ import annotations
 
 import base64
 import json
 import os
-import re
 import socket
 import struct
 import subprocess
@@ -40,49 +40,6 @@ CANDIDATES = [
     r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
 ]
 PORT = 9614
-
-# detect.py's BOTSTOP_JS, copied because realref cannot import detect.py (its
-# import-time checks need our binary). Waits for #allTestsDone, which the page adds
-# once its refine pass is over and names as the signal automation should wait for.
-# Signal cards whose weight reads "+N pts" or "info (0 pts)" are the triggered
-# ones, the latter recorded unscored.
-BOTSTOP_JS = r"""(() => {
-  const txt = (sel, root) => {
-    const e = (root || document).querySelector(sel);
-    return e ? e.textContent.trim() : null;
-  };
-  const pts = w => { const m = /(-?\d+) pts/.exec(w || ''); return m ? +m[1] : null; };
-  if ((document.getElementById('checker') || {dataset: {}}).dataset.state === 'error') return {error: txt('#status')};
-  if (!document.getElementById('allTestsDone')) return null;
-  return {
-    version: txt('.brand-version'),
-    verdict: txt('#verdictLabel'),
-    score: +txt('#verdictScore'),
-    triggered: [...document.querySelectorAll('#triggeredList li')].map(li => ({
-      id: txt('.flag-code', li), label: txt('.flag-label', li), level: txt('.flag-level', li),
-      points: pts(txt('.flag-weight', li))})),
-    signals: [...document.querySelectorAll('#categoriesRoot .sig-card')]
-      .filter(c => /^(\+|info \()/.test(txt('.sig-weight', c) || ''))
-      .map(c => ({name: txt('.sig-name', c), probe: txt('.sig-code', c),
-                  points: pts(txt('.sig-weight', c)), value: txt('.sig-val', c)})),
-  };
-})()"""
-
-# Values that look like an IP address are withheld, as detect.py does: the
-# metrics file becomes the committed posture.json.
-_ADDRESS = re.compile(r"\b(?!\d{1,3}\.0\.0\.0\b)(?:\d{1,3}\.){3}\d{1,3}\b"
-                      r"|\b(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{1,4}\b", re.I)
-
-
-def scrub(value):
-    if isinstance(value, str):
-        return _ADDRESS.sub("<ip>", value)
-    if isinstance(value, list):
-        return [scrub(v) for v in value]
-    if isinstance(value, dict):
-        return {k: scrub(v) for k, v in value.items()}
-    return value
-
 
 def find_chrome() -> str:
     for c in CANDIDATES:
@@ -254,14 +211,14 @@ def main() -> int:
         deadline = time.time() + 90
         d = None
         while d is None:
-            d = c.eval(BOTSTOP_JS, False, context=ctx)
+            d = c.eval(probes.BOTSTOP_JS, False, context=ctx)
             if d is None:
                 if time.time() > deadline:
                     raise TimeoutError("botstop gave no result in 90s")
                 time.sleep(2)
-        metrics["botstop"] = scrub(d)
+        metrics["botstop"] = probes.scrub(d)
     except Exception as e:
-        metrics["botstop"] = {"error": f"{type(e).__name__}: {scrub(str(e))}"}
+        metrics["botstop"] = {"error": f"{type(e).__name__}: {probes.scrub(str(e))}"}
 
     proc.terminate()
     print(json.dumps(metrics, indent=2, sort_keys=True))
