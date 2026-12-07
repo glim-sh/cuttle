@@ -98,9 +98,13 @@ fi
 
 # A cache-warming build compiles stock Chromium + the ungoogled series while the
 # stealth ports are still being written, so a version bump's cold compile overlaps
-# the rebase. It mounts an empty series, which build-linux.sh refuses unless told.
+# the rebase. It mounts an empty series, which build-linux.sh refuses unless told,
+# from one fixed dir on the volume so repeated launches leave nothing behind.
 PATCH_SRC="$PKG/patches"
-[[ "${BROWSER_ALLOW_EMPTY_PATCHES:-0}" == "1" ]] && PATCH_SRC="$(mktemp -d)"
+if [[ "${BROWSER_ALLOW_EMPTY_PATCHES:-0}" == "1" ]]; then
+  PATCH_SRC="$WORK_MOUNT/.empty-patches"
+  mkdir -p "$PATCH_SRC"
+fi
 
 # The /work volume lives on the mounted Hetzner volume so the ~80 GB checkout,
 # fetched toolchains, out/<cpu>, and sccache cache persist across teardown.

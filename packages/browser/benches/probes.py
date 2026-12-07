@@ -6,18 +6,21 @@ with like. Dependency-free on purpose: the Windows reference box runs realref.py
 with a bare Python and must not need anything installed.
 
 A probe is one PROBES entry: the source of an async JS function whose resolved
-value is JSON-serialisable. `run(conn)` serves a two-origin page on 127.0.0.1
-(a secure context, so the gated APIs are live), navigates to it and evaluates
+value is JSON-serialisable. `run(conn)` serves three origins on 127.0.0.1
+(a secure context, so the gated APIs are live): the probe page on A, B for its
+cross-origin requests and C for client hints. It navigates to A and evaluates
 every probe there. `conn` is either script's CDP client; only `cmd(method,
 params)` and `eval(expr, await_promise)` are used.
 
 Nothing identifying is recorded: ports are rewritten to the origin labels A and
 B, and WebRTC addresses are reduced to a class unless they are documentation
-addresses (which is what the smoke passes as a fake exit IP).
+addresses (which is what the smoke passes as a fake exit IP). Both scripts pass
+what they read off detector pages through `scrub` for the same reason.
 """
 from __future__ import annotations
 
 import json
+import re
 import socket
 import threading
 import time
@@ -753,6 +756,54 @@ DABI_WORKER_JS = (
     " hc: [navigator.hardwareConcurrency, w.hardwareConcurrency],"
     " langs: [JSON.stringify(navigator.languages), JSON.stringify(w.languages)],"
     " v: [f.webGLVendor, w.webGLVendor], r: [f.webGLRenderer, w.webGLRenderer]}; })()")
+
+# Evaluated on botstop.io. Waits for #allTestsDone, which the page adds once its
+# refine pass is over and names as the signal automation should wait for. Signal
+# cards whose weight reads "+N pts" or "info (0 pts)" are the triggered ones, the
+# latter recorded unscored. A value the page does not show is null, never 0.
+BOTSTOP_JS = r"""(() => {
+  const txt = (sel, root) => {
+    const e = (root || document).querySelector(sel);
+    return e ? e.textContent.trim() : null;
+  };
+  const num = t => t && !isNaN(+t) ? +t : null;
+  const pts = w => { const m = /(-?\d+) pts/.exec(w || ''); return m ? +m[1] : null; };
+  if ((document.getElementById('checker') || {dataset: {}}).dataset.state === 'error') return {error: txt('#status')};
+  if (!document.getElementById('allTestsDone')) return null;
+  return {
+    version: txt('.brand-version'),
+    verdict: txt('#verdictLabel'),
+    score: num(txt('#verdictScore')),
+    triggered: [...document.querySelectorAll('#triggeredList li')].map(li => ({
+      id: txt('.flag-code', li), label: txt('.flag-label', li), level: txt('.flag-level', li),
+      points: pts(txt('.flag-weight', li))})),
+    signals: [...document.querySelectorAll('#categoriesRoot .sig-card')]
+      .filter(c => /^(\+|info \()/.test(txt('.sig-weight', c) || ''))
+      .map(c => ({name: txt('.sig-name', c), probe: txt('.sig-code', c),
+                  points: pts(txt('.sig-weight', c)), value: txt('.sig-val', c)})),
+  };
+})()"""
+
+# The metrics file becomes posture.json in a public repo, and several detector
+# pages print the exit IP in the same text a value is read from. N.0.0.0 is
+# exempt: it is the reduced Chrome version every UA carries, never a host. IPv6
+# needs all eight groups or a `::`, so clock times such as 16:38:00 survive.
+_ADDRESS = re.compile(
+    r"\b(?!\d{1,3}\.0\.0\.0\b)(?:\d{1,3}\.){3}\d{1,3}\b"
+    r"|\b(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}\b"
+    r"|(?<![\w:])(?=:*[0-9a-f])(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?::"
+    r"(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?(?![\w:]|\.\d)", re.I)
+
+
+def scrub(value):
+    if isinstance(value, str):
+        return _ADDRESS.sub("<ip>", value)
+    if isinstance(value, list):
+        return [scrub(v) for v in value]
+    if isinstance(value, dict):
+        return {k: scrub(v) for k, v in value.items()}
+    return value
+
 
 _KEEP_HEADERS = ("user-agent", "referer", "origin", "accept-language")
 

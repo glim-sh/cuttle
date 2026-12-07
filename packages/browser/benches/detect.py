@@ -59,7 +59,6 @@ import json
 import math
 import os
 import random
-import re
 import shutil
 import subprocess
 import sys
@@ -121,9 +120,14 @@ if not PREFS.exists() and not MERGING:
              "packages/cuttle/internal/serve/testdata/fresh-profile-prefs.json.")
 # pool.go forces --fingerprint-webrtc-ip to the resolved exit IP on every launch
 # whose geo resolves, direct or proxied, which turns on patch 0057's forced mode
-# (one .local host candidate, STUN off, TURN over TCP/TLS only). The golden stops at ResolveWebRTCArgs and cannot carry it; a
-# documentation-range IP stands in for the egress so none lands in a checkpoint.
+# (one .local host candidate, STUN off, TURN over TCP/TLS only). The same geo
+# gives the persona its zone and locale, which BuildArgs emits as
+# --fingerprint-timezone, --lang and --fingerprint-locale. The golden stops
+# short of the geo and cannot carry any of them, so production_args() appends
+# them: a documentation-range IP stands in for the egress so none lands in a
+# checkpoint, and probes.PERSONA_TIMEZONE with en-US for the geo.
 WEBRTC_IP = "203.0.113.7"
+PERSONA_LOCALE = "en-US"
 PORT = int(os.environ.get("DETECT_CDP_PORT", "9971"))
 DABI_URL = "https://deviceandbrowserinfo.com/are_you_a_bot"
 DABI_LOADS = 5  # misses a check that flags 7 loads in 10 once in ~400 runs
@@ -218,7 +222,9 @@ def production_args() -> list[str]:
             break
     if len(parts) < 2:
         sys.exit(f"ERROR: could not compose {ARCH} argv from {GOLDEN}")
-    parts.append([f"--fingerprint-webrtc-ip={WEBRTC_IP}"])
+    parts.append([f"--fingerprint-webrtc-ip={WEBRTC_IP}",
+                  f"--fingerprint-timezone={probes.PERSONA_TIMEZONE}",
+                  f"--lang={PERSONA_LOCALE}", f"--fingerprint-locale={PERSONA_LOCALE}"])
     merged: dict[str, str] = {}
     for group in parts:
         for arg in group:
@@ -553,28 +559,11 @@ class NoResult(Exception):
     """A detector page never produced its answer; the message says what it showed."""
 
 
-# The metrics file becomes posture.json in a public repo, and several detector
-# pages print the exit IP in the same text a value is read from. N.0.0.0 is
-# exempt: it is the reduced Chrome version every UA carries, never a host.
-_ADDRESS = re.compile(r"\b(?!\d{1,3}\.0\.0\.0\b)(?:\d{1,3}\.){3}\d{1,3}\b"
-                      r"|\b(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{1,4}\b", re.I)
-
-
-def scrub(value):
-    if isinstance(value, str):
-        return _ADDRESS.sub("<ip>", value)
-    if isinstance(value, list):
-        return [scrub(v) for v in value]
-    if isinstance(value, dict):
-        return {k: scrub(v) for k, v in value.items()}
-    return value
-
-
 def unavailable(key: str, name: str, e: Exception) -> None:
     """Record a page that gave no answer, with what it showed instead as the value."""
     print(f"  UNAVAILABLE: {e}")
-    METRICS[key] = {"unavailable": scrub(str(e))}
-    record(name, None, scrub(str(e)))
+    METRICS[key] = {"unavailable": probes.scrub(str(e))}
+    record(name, None, probes.scrub(str(e)))
 
 
 def open_page(s: Session, url: str, isolated: bool = True) -> int | None:
@@ -752,7 +741,7 @@ def run_probes(s: Session) -> None:
 
 def are_you_a_bot(s: Session) -> None:
     """isAutomatedWithCDP and friends - the CDP-specific detector."""
-    print(f"\n=== deviceandbrowserinfo / are_you_a_bot ===")
+    print("\n=== deviceandbrowserinfo / are_you_a_bot ===")
     try:
         d = body_json(s, DABI_URL, settle=10)
     except Exception as e:
@@ -863,32 +852,6 @@ def cdp_mouse_leak(s: Session) -> None:
            f"exact centre: {', '.join(exact)}" if exact else json.dumps(local["clickOffsetPx"]))
 
 
-# Waits for #allTestsDone, which the page adds once its refine pass is over and
-# names as the signal automation should wait for. Signal cards whose weight reads
-# "+N pts" or "info (0 pts)" are the triggered ones, the latter recorded unscored.
-BOTSTOP_JS = r"""(() => {
-  const txt = (sel, root) => {
-    const e = (root || document).querySelector(sel);
-    return e ? e.textContent.trim() : null;
-  };
-  const pts = w => { const m = /(-?\d+) pts/.exec(w || ''); return m ? +m[1] : null; };
-  if ((document.getElementById('checker') || {dataset: {}}).dataset.state === 'error') return {error: txt('#status')};
-  if (!document.getElementById('allTestsDone')) return null;
-  return {
-    version: txt('.brand-version'),
-    verdict: txt('#verdictLabel'),
-    score: +txt('#verdictScore'),
-    triggered: [...document.querySelectorAll('#triggeredList li')].map(li => ({
-      id: txt('.flag-code', li), label: txt('.flag-label', li), level: txt('.flag-level', li),
-      points: pts(txt('.flag-weight', li))})),
-    signals: [...document.querySelectorAll('#categoriesRoot .sig-card')]
-      .filter(c => /^(\+|info \()/.test(txt('.sig-weight', c) || ''))
-      .map(c => ({name: txt('.sig-name', c), probe: txt('.sig-code', c),
-                  points: pts(txt('.sig-weight', c)), value: txt('.sig-val', c)})),
-  };
-})()"""
-
-
 def botstop(s: Session) -> None:
     """A live production verdict, and since v12 the signals behind it.
 
@@ -899,24 +862,28 @@ def botstop(s: Session) -> None:
     """
     print("\n=== botstop.io ===")
     try:
-        d = scrub(poll(s, BOTSTOP_JS, 90, open_page(s, "https://botstop.io/")))
+        d = probes.scrub(poll(s, probes.BOTSTOP_JS, 90, open_page(s, "https://botstop.io/")))
     except NoResult as e:
         unavailable("botstop", "botstop verdict", e)
         return
     if d.get("error"):
         unavailable("botstop", "botstop verdict", NoResult(f"the page reported: {d['error']}"))
         return
-    print(f"  {d['version']}  verdict {d['verdict']}  score {d['score']}")
-    for f in d["triggered"]:
-        print(f"    {f['points']:>4} pts  {f['id']}: {f['label']}")
-    for g in d["signals"]:
-        print(f"    {g['points']:>4} pts  {g['name']}: {g['value']}")
     METRICS["botstop"] = d
+
+    def shown(v):
+        return "-" if v is None else v
+
+    print(f"  {shown(d['version'])}  verdict {shown(d['verdict'])}  score {shown(d['score'])}")
+    for f in d["triggered"]:
+        print(f"    {shown(f['points']):>4} pts  {f['id']}: {f['label']}")
+    for g in d["signals"]:
+        print(f"    {shown(g['points']):>4} pts  {g['name']}: {g['value']}")
     verdict = d.get("verdict")
     record("botstop verdict", verdict == "HUMAN" if verdict in ("HUMAN", "SUSPICIOUS", "AUTOMATED") else None,
-           f"{verdict} {d.get('score')}/100 ({d.get('version')})")
+           f"{shown(verdict)} {shown(d.get('score'))}/100 ({shown(d.get('version'))})")
     record("botstop triggered signals", None,
-           ", ".join(f"{f['id']} {f['points']}" for f in d["triggered"]) or "none")
+           ", ".join(f"{f['id']} {shown(f['points'])}" for f in d["triggered"]) or "none")
 
 
 REBROWSER_JS = "(document.getElementById('detections-json') || {}).value || null"
@@ -971,7 +938,7 @@ def fingerprint_scan(s: Session) -> None:
     """
     print("\n=== fingerprint-scan.com ===")
     try:
-        runs = scrub(runtime_off_and_on(s, fingerprint_scan_load))
+        runs = probes.scrub(runtime_off_and_on(s, fingerprint_scan_load))
     except NoResult as e:
         unavailable("fingerprint_scan", "fingerprint-scan", e)
         return
@@ -1057,7 +1024,7 @@ def weak_detector(key: str, url: str, js: str, isolated: bool):
     def section(s: Session) -> None:
         print(f"\n=== {key} ===")
         try:
-            d = scrub(poll(s, js, 60, open_page(s, url, isolated)))
+            d = probes.scrub(poll(s, js, 60, open_page(s, url, isolated)))
         except NoResult as e:
             unavailable(key, key, e)
             return
@@ -1069,7 +1036,7 @@ def weak_detector(key: str, url: str, js: str, isolated: bool):
 
 def tcp_os(s: Session) -> None:
     """The OS guess from our TCP SYN. Structurally the container's Linux."""
-    print(f"\n=== tcpip.incolumitas.com / classify ===")
+    print("\n=== tcpip.incolumitas.com / classify ===")
     try:
         d = body_json(s, "https://tcpip.incolumitas.com/classify?detail=1", settle=8)
     except Exception as e:

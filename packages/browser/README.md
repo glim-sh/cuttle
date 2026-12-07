@@ -197,12 +197,12 @@ unpatched tree, then stop it whenever the ports land: `out/` and sccache keep
 what it compiled, and the real prep only recompiles what the series touches.
 
 ```bash
-BROWSER_ALLOW_EMPTY_PATCHES=1 BROWSER_OUT_DIR=/work/dist-warm BROWSER_STAGE=prep packages/browser/build/run-build.sh foreground
-BROWSER_ALLOW_EMPTY_PATCHES=1 BROWSER_OUT_DIR=/work/dist-warm BROWSER_STAGE=build TARGET_CPU=x64 packages/browser/build/run-build.sh background
+BROWSER_ALLOW_EMPTY_PATCHES=1 BROWSER_STAGE=prep packages/browser/build/run-build.sh foreground
+BROWSER_ALLOW_EMPTY_PATCHES=1 BROWSER_STAGE=build TARGET_CPU=x64 packages/browser/build/run-build.sh background
 ```
 
-Keep its `BROWSER_OUT_DIR` apart: the arm64 warm build packages an unpatched
-tarball.
+A warm build stops after ninja: it is neither smoked nor packaged, and it leaves
+the artifacts already in `BROWSER_OUT_DIR` alone.
 
 ## Validate
 
@@ -568,8 +568,8 @@ warm cache volume keeps a rebuild to minutes.
    sinks at stock sizing, as real 156 does. A clean apply still says nothing
    about ungoogled's own series: on 156 it dropped
    `managed_profile_creation_controller.cc` from the build while a new test-only
-   caller stayed, and only the final `chrome` link failed. `0068` drops that
-   caller.
+   caller stayed, and only the final `chrome` link failed. `0068` dropped
+   that caller on 156 only; ungoogled 158 removes it itself.
 
 3. **Build both targets** (see Build above). x64 is gated on the build host by
    `validate/smoke.py` before it is packaged; arm64 cannot be executed there at

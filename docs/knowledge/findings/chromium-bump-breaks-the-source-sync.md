@@ -23,7 +23,7 @@ sources:
     resource: "Build-host observation on 2026-12-07: the 156.0.8078.47 -> 158.0.8127.107 rebuild on a ccx63 restored from the 156 warm snapshot (sync logs, gclient errors, gn warnings)"
     title: 158 rebuild on the build host
   - id: gsutil
-    resource: "/packages/browser/build/build-linux.sh Stage 2b (commit fix(browser): run the venv gsutil directly under 158's depot_tools)"
+    resource: "/packages/browser/build/build-linux.sh Stage 2b, the download_from_google_storage.py rewrite that runs the venv gsutil with no interpreter in front"
     title: gsutil direct-exec fix
   - id: readme
     resource: /packages/browser/README.md

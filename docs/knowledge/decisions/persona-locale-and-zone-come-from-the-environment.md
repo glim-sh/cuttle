@@ -8,7 +8,7 @@ stale_after: "2027-06-01T00:00:00+00:00"
 generated: { by: claude-code/claude-opus-5-5, at: "2026-12-07T16:38:00+00:00" }
 sources:
   - id: env
-    resource: "/packages/cuttle/internal/serve/pool.go chromeEnv (commit feat(serve): set the persona locale through LANG/LANGUAGE, drop the CDP locale pin)"
+    resource: "/packages/cuttle/internal/serve/pool.go chromeEnv, applied to the environment of every Chrome the daemon spawns"
     title: chromeEnv at spawn
   - id: measure
     resource: /docs/knowledge/findings/real-chrome-158-vs-ours-2026-12.md
