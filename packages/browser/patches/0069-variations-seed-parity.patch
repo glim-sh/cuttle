@@ -2,6 +2,10 @@
 # defaults in a build that fetches no seed.
 #
 # Source: chromium 158.0.8127.107 (ungoogled-chromium applied)
+#   services/network/public/cpp/features.cc
+#   components/attribution_reporting/features.cc
+#   third_party/blink/common/features.cc
+#   third_party/blink/renderer/platform/runtime_enabled_features.json5
 #
 # Authored for cuttle. Real desktop Chrome receives a variations seed whose
 # deprecation studies switch Topics, Attribution Reporting and Fenced Frames

@@ -64,7 +64,7 @@ extern const char kFingerprintTaskbarHeight[];
 // every renderer process.
 extern const char kFingerprintTimezone[];
 
-// BCP-47 locale (e.g. "en-US"). Also drives --lang.
+// BCP-47 locale (e.g. "en-US").
 extern const char kFingerprintLocale[];
 
 // WebRTC ICE candidate IP replacement. Literal IPv4 string.
