@@ -15,8 +15,8 @@ reference box has no websocket-client and should not need one.
 
 Usage: realref.py [--json out.json]
 
-Copy probes.py alongside it: the probe JS, BOTSTOP_JS and scrub are shared with
-detect.py.
+Copy probes.py alongside it: the probe JS, BOTSTOP_JS, open_page and scrub are
+shared with detect.py.
 """
 from __future__ import annotations
 
@@ -41,6 +41,7 @@ CANDIDATES = [
     r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
 ]
 PORT = 9614
+
 
 def find_chrome() -> str:
     for c in CANDIDATES:
@@ -99,28 +100,6 @@ class Conn:
             params["contextId"] = context
         r = self.cmd("Runtime.evaluate", params)
         return r.get("result", {}).get("result", {}).get("value")
-
-
-def open_isolated(c: Conn, url: str) -> int:
-    """Navigate, wait for the new document, and return an isolated world on it.
-
-    Detector pages hook main-world natives to catch drivers, so detect.py reads
-    them from an isolated world; the reference reads them the same way. The wait
-    keys on the navigation's own loaderId, as detect.py's open_page does.
-    """
-    nav = c.cmd("Page.navigate", {"url": url}).get("result", {})
-    if nav.get("errorText"):
-        raise RuntimeError(nav["errorText"])
-    deadline = time.time() + 45
-    while True:
-        frame = c.cmd("Page.getFrameTree", {}).get("result", {}).get("frameTree", {}).get("frame", {})
-        if frame.get("loaderId") == nav.get("loaderId") and c.eval("document.readyState", False) != "loading":
-            break
-        if time.time() > deadline:
-            raise TimeoutError(f"{url} did not load within 45s")
-        time.sleep(1)
-    world = c.cmd("Page.createIsolatedWorld", {"frameId": frame["id"], "worldName": "realref"})
-    return world["result"]["executionContextId"]
 
 
 def hide_host_zone(metrics: dict, zone: str | None) -> dict:
@@ -232,7 +211,7 @@ def main() -> int:
     # The page explains every signal in prose, so HUMAN and AUTOMATED appear in its
     # body whatever the verdict: read the verdict element, as detect.py does.
     try:
-        ctx = open_isolated(c, "https://botstop.io/")
+        ctx = probes.open_page(c, "https://botstop.io/", "realref")
         deadline = time.time() + 90
         d = None
         while d is None:

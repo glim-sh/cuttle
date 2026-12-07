@@ -807,6 +807,34 @@ def scrub(value):
     return value
 
 
+def open_page(conn, url: str, world: str | None) -> int | None:
+    """Navigate, wait for the new document, and return an isolated world named
+    world on it, or None when world is None.
+
+    Detector pages hook main-world natives to catch drivers - dabi wraps
+    querySelector and keeps its callers' stacks, rebrowser wraps getElementById and
+    getElementsByClassName - so a main-world read would score the reader. The wait
+    keys on the navigation's own loaderId: a second load of one page looks loaded
+    by URL before it has even committed. Raises RuntimeError when the navigation
+    fails or the document does not load within 45s.
+    """
+    nav = conn.cmd("Page.navigate", {"url": url}).get("result", {})
+    if nav.get("errorText"):
+        raise RuntimeError(f"{url}: {nav['errorText']}")
+    deadline = time.time() + 45
+    while True:
+        frame = conn.cmd("Page.getFrameTree", {}).get("result", {}).get("frameTree", {}).get("frame", {})
+        if frame.get("loaderId") == nav.get("loaderId") and conn.eval("document.readyState", False) != "loading":
+            break
+        if time.time() > deadline:
+            raise RuntimeError(f"{url} did not load within 45s")
+        time.sleep(1)
+    if world is None:
+        return None
+    created = conn.cmd("Page.createIsolatedWorld", {"frameId": frame["id"], "worldName": world})
+    return created["result"]["executionContextId"]
+
+
 _KEEP_HEADERS = ("user-agent", "referer", "origin", "accept-language")
 
 

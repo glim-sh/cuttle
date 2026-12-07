@@ -567,30 +567,12 @@ def unavailable(key: str, name: str, e: Exception) -> None:
 
 
 def open_page(s: Session, url: str, isolated: bool = True) -> int | None:
-    """Navigate, wait for the new document, and return an isolated world on it.
-
-    That is the world the humanizer's probes and Playwright's utility scripts read
-    from. Detector pages hook main-world natives to catch drivers - dabi wraps
-    querySelector and keeps its callers' stacks, rebrowser wraps getElementById and
-    getElementsByClassName - so a main-world read would score this harness. The wait
-    keys on the navigation's own loaderId: a second load of one page looks loaded by
-    URL before it has even committed.
-    """
-    nav = s.cmd("Page.navigate", {"url": url}).get("result", {})
-    if nav.get("errorText"):
-        raise NoResult(f"{url}: {nav['errorText']}")
-    deadline = time.time() + 45
-    while True:
-        frame = s.cmd("Page.getFrameTree", {}).get("result", {}).get("frameTree", {}).get("frame", {})
-        if frame.get("loaderId") == nav.get("loaderId") and s.eval("document.readyState") != "loading":
-            break
-        if time.time() > deadline:
-            raise NoResult(f"{url} did not load within 45s")
-        time.sleep(1)
-    if not isolated:
-        return None
-    world = s.cmd("Page.createIsolatedWorld", {"frameId": frame["id"], "worldName": "detect"})
-    return world["result"]["executionContextId"]
+    """probes.open_page, failing as NoResult. The isolated world is the one the
+    humanizer's probes and Playwright's utility scripts read from."""
+    try:
+        return probes.open_page(s, url, "detect" if isolated else None)
+    except RuntimeError as e:
+        raise NoResult(str(e)) from None
 
 
 def poll(s: Session, js: str, timeout: int, context: int | None = None):
