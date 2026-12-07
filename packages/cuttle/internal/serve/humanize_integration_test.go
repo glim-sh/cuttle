@@ -75,9 +75,6 @@ func TestHumanizeExpandsMouseMove(t *testing.T) {
 		t.Fatalf("browser received %d commands, expected a multi-sample trajectory", len(browserGot))
 	}
 	for i, m := range browserGot {
-		if m["method"] != "Input.dispatchMouseEvent" {
-			t.Fatalf("browser cmd %d is %v, want Input.dispatchMouseEvent", i, m["method"])
-		}
 		if id, _ := m["id"].(float64); int64(id) < humanizeIDBase {
 			t.Fatalf("browser cmd %d has non-injected id %v", i, m["id"])
 		}

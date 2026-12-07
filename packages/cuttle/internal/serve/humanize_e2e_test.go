@@ -14,7 +14,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -324,7 +323,7 @@ func TestE2EHumanizedClickTogglesRealWidget(t *testing.T) {
 			t.Fatalf("pointerdown %d pressure %v, want %v", i, d.P, mouseDownForce)
 		}
 	}
-	fmt.Printf("e2e: %d humanized clicks each toggled the widget cleanly; trigger downs %+v\n", iterations, downs)
+	t.Logf("%d humanized clicks each toggled the widget cleanly; %d trigger pointerdowns, all off-centre", iterations, len(downs))
 }
 
 // TestE2EWheelNotches: every wheel event a humanized scroll produces is one whole
@@ -355,6 +354,9 @@ func TestE2EWheelNotches(t *testing.T) {
 	}
 	_ = json.Unmarshal(att, &at)
 	sid := at.SessionID
+	if sid == "" {
+		t.Fatal("no sessionId from attachToTarget")
+	}
 	c.call(t, sid, "Runtime.enable", nil)
 	setup := `(function(){document.body.style.height='20000px';window.wheels=[];` +
 		`addEventListener('wheel',function(e){wheels.push([e.deltaY,e.wheelDeltaY,e.deltaMode]);});return 1;})()`
@@ -392,5 +394,89 @@ func TestE2EWheelNotches(t *testing.T) {
 	}
 	if sum != want {
 		t.Fatalf("page scrolled %vpx in %v, want %v", sum, wheels, want)
+	}
+}
+
+// aimProbePageJS lays out what the aim probes must tell apart: a list row with a
+// "Remove" button nested right of its centre, the same row with the button
+// inside an open shadow root, and controls an off-centre press would change the
+// outcome of, all inside headless Chrome's 800x600 viewport. Returns 1 on success.
+const aimProbePageJS = `(function(){
+ document.body.style.margin='0';
+ function row(top){var r=document.createElement('div');r.setAttribute('role','option');
+  r.style.cssText='position:absolute;left:0;top:'+top+'px;width:250px;height:40px';r.textContent='Item';
+  document.body.appendChild(r);return r;}
+ var rm='position:absolute;left:145px;top:10px;width:20px;height:20px;padding:0;border:0;margin:0';
+ var b=document.createElement('button');b.style.cssText=rm;row(20).appendChild(b);
+ var host=document.createElement('div');host.style.cssText=rm;row(80).appendChild(host);
+ var sb=document.createElement('button');sb.style.cssText='display:block;width:20px;height:20px;padding:0;border:0;margin:0';
+ host.attachShadow({mode:'open'}).appendChild(sb);
+ function put(el,top){el.style.cssText='position:absolute;left:0;top:'+top+'px;width:250px;height:40px;margin:0;padding:0';document.body.appendChild(el);}
+ var s=document.createElement('input');s.type='range';put(s,140);
+ put(document.createElement('canvas'),200);
+ var d=document.createElement('div');d.setAttribute('draggable','true');d.textContent='Drag';put(d,260);
+ var p=document.createElement('button');p.textContent='Plain';put(p,320);
+ return 1;
+})()`
+
+// TestE2EAimProbes runs the aim's in-page probes in a real Chrome: an off-centre
+// point over a control nested in the target - in its light DOM or an open shadow
+// root - is rejected while the target's own surface is accepted, and a slider,
+// canvas or draggable at the point gets no box to aim inside.
+func TestE2EAimProbes(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	c := dialCDP(ctx, t, launchChrome(t))
+	tgt := c.call(t, "", "Target.createTarget", map[string]any{"url": "about:blank"})
+	var tt struct {
+		TargetID string `json:"targetId"`
+	}
+	_ = json.Unmarshal(tgt, &tt)
+	att := c.call(t, "", "Target.attachToTarget", map[string]any{"targetId": tt.TargetID, "flatten": true})
+	var at struct {
+		SessionID string `json:"sessionId"`
+	}
+	_ = json.Unmarshal(att, &at)
+	sid := at.SessionID
+	if sid == "" {
+		t.Fatal("no sessionId from attachToTarget")
+	}
+	if c.evalNumber(t, sid, aimProbePageJS) != 1 {
+		t.Fatal("aim probe page setup failed")
+	}
+	eval := func(expr string) string {
+		res := c.call(t, sid, "Runtime.evaluate", map[string]any{"expression": expr, "returnByValue": true})
+		var r struct {
+			Result struct {
+				Value json.RawMessage `json:"value"`
+			} `json:"result"`
+			ExceptionDetails json.RawMessage `json:"exceptionDetails"`
+		}
+		if err := json.Unmarshal(res, &r); err != nil || r.ExceptionDetails != nil {
+			t.Fatalf("probe threw or did not answer: %s", res)
+		}
+		return string(r.Result.Value)
+	}
+
+	for _, rowY := range []float64{40, 100} { // light-DOM button, shadow-root button
+		onButton, onRow := [2]float64{155, rowY}, [2]float64{100, rowY}
+		if got := eval(aimHitExpr(125, rowY, [][2]float64{onButton, onRow})); got != `{"i":1}` {
+			t.Errorf("row at y=%v: %s, want the point on the row itself (i=1), not the nested button", rowY, got)
+		}
+		if got := eval(aimHitExpr(125, rowY, [][2]float64{onButton})); got != `{"i":-1}` {
+			t.Errorf("row at y=%v: %s, want the nested button rejected", rowY, got)
+		}
+		if got := eval(centredBoxExpr(125, rowY)); got == "null" {
+			t.Errorf("row at y=%v: no box, want the row's", rowY)
+		}
+	}
+	for name, y := range map[string]float64{"slider": 160, "canvas": 220, "draggable": 280} {
+		if got := eval(centredBoxExpr(125, y)); got != "null" {
+			t.Errorf("%s: box %s, want none (pressed at the exact point)", name, got)
+		}
+	}
+	if got := eval(centredBoxExpr(125, 340)); got != `{"left":0,"top":320,"width":250,"height":40}` {
+		t.Errorf("plain button: box %s, want its own", got)
 	}
 }

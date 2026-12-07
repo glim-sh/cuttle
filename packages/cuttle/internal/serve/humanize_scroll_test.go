@@ -45,6 +45,23 @@ func TestPlanScrollCapsNotches(t *testing.T) {
 	}
 }
 
+// The driver's ack waits for the last notch, so even the capped plan - which
+// runs 5-7s at natural pace - fits scrollBudget, every notch still paced.
+func TestPlanScrollFitsBudget(t *testing.T) {
+	for seed := range uint64(20) {
+		var total time.Duration
+		for _, e := range planScroll(newTestRNG(seed), 0, 1e6, wheelNotchMacPx) {
+			if e.dt <= 0 {
+				t.Fatalf("seed %d: non-positive dt", seed)
+			}
+			total += e.dt
+		}
+		if total > scrollBudget || total < scrollBudget*9/10 {
+			t.Fatalf("seed %d: 100 notches paced over %v, want just under the %v budget", seed, total, scrollBudget)
+		}
+	}
+}
+
 // A long scroll is rolled in strokes: quick notches inside one, and a finger
 // repositioning pause between them, never one flat cadence.
 func TestPlanScrollStrokes(t *testing.T) {

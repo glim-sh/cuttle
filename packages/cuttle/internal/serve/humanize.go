@@ -81,6 +81,13 @@ const (
 	scrollNotchSigma    = 0.30
 	scrollStrokePauseMs = 160.0 // median pause to reposition the finger between strokes
 	scrollStrokeSigma   = 0.35
+
+	// scrollBudget caps one wheel command's paced plan. The driver is answered
+	// only after the last notch and the humanizer runs on the reader goroutine, so
+	// a 100-notch plan at natural pace held every command on the connection for
+	// 5-7s. Over budget every gap shrinks by one factor: notches stay whole and
+	// the strokes keep their rhythm, just quicker.
+	scrollBudget = 2500 * time.Millisecond
 )
 
 const (
@@ -90,6 +97,10 @@ const (
 	clickHoldSigma = 0.35
 
 	queryTimeout = 2 * time.Second // bound on one probe round-trip
+	// aimTimeout bounds one aim probe. The aim is optional - any miss presses the
+	// driver's exact point - so a slow page costs a click a quarter second, not
+	// the 2s a settle-gate probe may take.
+	aimTimeout = 250 * time.Millisecond
 	// worldTimeout bounds the two setup calls that build a session's isolated
 	// world. They are not the gate itself, and they are sequential
 	// (createIsolatedWorld needs getFrameTree's frameId), so at queryTimeout they
@@ -333,7 +344,8 @@ type scrollEvent struct {
 // notchPx, one axis per notch, rolled in short finger strokes: quick notches
 // that slow at a stroke's ends, then a pause before the next stroke. The total is
 // the request rounded to whole notches, at least one per non-zero axis, since no
-// real wheel scrolls a fraction of a notch.
+// real wheel scrolls a fraction of a notch, and at most scrollMaxNotches per
+// axis. The whole plan fits in scrollBudget.
 func planScroll(rng *rand.Rand, deltaX, deltaY, notchPx float64) []scrollEvent {
 	events := make([]scrollEvent, 0, notchCount(deltaY, notchPx)+notchCount(deltaX, notchPx))
 	for range notchCount(deltaY, notchPx) {
@@ -356,6 +368,16 @@ func planScroll(rng *rand.Rand, deltaX, deltaY, notchPx float64) []scrollEvent {
 		}
 		if pos++; pos == size {
 			pos, size = 0, scrollStrokeSize(rng)
+		}
+	}
+	var total time.Duration
+	for _, e := range events {
+		total += e.dt
+	}
+	if total > scrollBudget {
+		f := float64(scrollBudget) / float64(total)
+		for i := range events {
+			events[i].dt = time.Duration(float64(events[i].dt) * f)
 		}
 	}
 	return events
@@ -538,12 +560,14 @@ func (h *humanizer) handleMouse(msg, params map[string]any, sid string) bool {
 			logWarn("humanize: click at (%.0f,%.0f) landed on %s%s - a different element took the point while settling",
 				x, y, tgt.desc, where)
 		}
-		// Press where the approach already aimed (aimAt reuses the aim of the move
-		// to this same driver point), never re-aiming between approach and press:
-		// an earlier off-centre pick at press time fired a second micro-move there,
-		// and blur/dismiss-sensitive widgets (Material/CDK selects, menus) read it
-		// as a mouse-leave and never opened. A press with no preceding move still
-		// gets an approach, made before the button goes down so it carries none.
+		// Press where the approach already aimed: aimAt reuses the aim of the move
+		// to this same driver point, and keeps it when its re-check gets no answer.
+		// A fresh pick, or a fall back to the exact point, would fire a micro-move
+		// away from where the cursor rests, and blur/dismiss-sensitive widgets
+		// (Material/CDK selects, menus) read that as a mouse-leave and never open.
+		// Only a re-check that answers "no longer on the element" moves the press.
+		// A press with no preceding move still gets an approach, made before the
+		// button goes down so it carries none.
 		px, py := h.aimAt(sid, x, y)
 		if math.Hypot(px-h.curX, py-h.curY) > 2 {
 			h.emitMove(h.curX, h.curY, px, py, sid, 0, modifiers)
@@ -1014,7 +1038,8 @@ func (h *humanizer) emitMove(fromX, fromY, toX, toY float64, sid string, buttons
 func (h *humanizer) emitScroll(x, y, deltaX, deltaY float64, sid string, modifiers float64) {
 	notch := wheelNotchPx()
 	if math.Max(math.Abs(deltaX), math.Abs(deltaY)) > (scrollMaxNotches+0.5)*notch {
-		logWarn("humanize: wheel (%.0f,%.0f) capped at %d notches of %.0fpx", deltaX, deltaY, scrollMaxNotches, notch)
+		logInfo("humanize: wheel (%.0f,%.0f) capped at %d notches of %.0fpx per command; the rest needs another wheel",
+			deltaX, deltaY, scrollMaxNotches, notch)
 	}
 	for _, e := range planScroll(h.rng, deltaX, deltaY, notch) {
 		if !h.sleep(e.dt) {
@@ -1033,26 +1058,40 @@ func (h *humanizer) emitScroll(x, y, deltaX, deltaY float64, sid string, modifie
 // aims, becomes a verified off-centre point inside that element; any other point,
 // and any doubt, stays exact. The same driver point keeps the same aim while it
 // still hits, so hover-then-click and a double click land as one gesture.
+//
+// Aiming runs only in the session's isolated world. In the main world the page
+// owns elementFromPoint and getBoundingClientRect, so it could choose where the
+// press lands; with no isolated world the press goes to the exact point.
 func (h *humanizer) aimAt(sid string, x, y float64) (float64, float64) {
-	if h.haveAim && x == h.aimFromX && y == h.aimFromY &&
-		h.aimHit(sid, x, y, [][2]float64{{h.aimX, h.aimY}}) == 0 {
-		return h.aimX, h.aimY
+	world := h.isolatedWorld(sid)
+	if world == 0 {
+		h.haveAim = false
+		return x, y
+	}
+	if h.haveAim && x == h.aimFromX && y == h.aimFromY {
+		// No answer is no evidence the aim stopped hitting: keep it (see the press
+		// path in handleMouse). Only an answered miss re-aims.
+		if i, answered := h.aimHit(sid, world, x, y, [][2]float64{{h.aimX, h.aimY}}); i == 0 || !answered {
+			return h.aimX, h.aimY
+		}
 	}
 	h.haveAim = false
-	res, ok := h.query(sid, centredBoxExpr(x, y))
+	res, ok, _ := h.evaluateIn(sid, centredBoxExpr(x, y), world, aimTimeout)
 	if !ok || res == nil {
 		return x, y
 	}
 	box := aimBox{x: asFloat(res["left"]), y: asFloat(res["top"]), w: asFloat(res["width"]), h: asFloat(res["height"])}
-	if box.w < 1 || box.h < 1 {
+	// The probe already requires this; checked again so no answer can steer the
+	// draw around a box that is not the driver's target.
+	if box.w < 1 || box.h < 1 || math.Abs(box.x+box.w/2-x) > 1 || math.Abs(box.y+box.h/2-y) > 1 {
 		return x, y
 	}
 	// A wide draw can land on something covering part of the element (an
-	// overlay, a positioned sibling), so a tighter draw backs it up.
+	// overlay, a positioned sibling, a nested control), so a tighter draw backs it up.
 	wx, wy := offCentre(h.rng, box, 1)
 	nx, ny := offCentre(h.rng, box, 0.5)
 	pts := [][2]float64{{wx, wy}, {nx, ny}}
-	i := h.aimHit(sid, x, y, pts)
+	i, _ := h.aimHit(sid, world, x, y, pts)
 	if i < 0 {
 		return x, y
 	}
@@ -1062,18 +1101,22 @@ func (h *humanizer) aimAt(sid string, x, y float64) (float64, float64) {
 	return h.aimX, h.aimY
 }
 
-// aimHit returns the index of the first point that still lands on the element
-// centred on (cx,cy) or inside it, or -1.
-func (h *humanizer) aimHit(sid string, cx, cy float64, pts [][2]float64) int {
-	res, ok := h.query(sid, aimHitExpr(cx, cy, pts))
+// aimHit returns the index of the first point that still lands inside the
+// element centred on (cx,cy) and under the same interactive element as the
+// centre does, or -1. answered is false when the probe got no answer at all.
+func (h *humanizer) aimHit(sid string, world int64, cx, cy float64, pts [][2]float64) (int, bool) {
+	res, ok, _ := h.evaluateIn(sid, aimHitExpr(cx, cy, pts), world, aimTimeout)
 	if !ok || res == nil {
-		return -1
+		return -1, false
 	}
 	i, ok := res["i"].(float64)
-	if !ok || i < 0 || int(i) >= len(pts) {
-		return -1
+	if !ok {
+		return -1, false
 	}
-	return int(i)
+	if i < 0 || int(i) >= len(pts) {
+		return -1, true
+	}
+	return int(i), true
 }
 
 // aimBox is an element's viewport box, as getBoundingClientRect reports it.
@@ -1106,31 +1149,49 @@ func offCentre(rng *rand.Rand, b aimBox, spread float64) (float64, float64) {
 	return cx + clampF(dx, -hx, hx), cy + clampF(dy, -hy, hy)
 }
 
-// centredJS resolves the element whose box is centred within 1px on (cx,cy): the
-// element hit there or one of its ancestors. null when none is, or when the
-// point is over a frame, whose inside a probe cannot see.
-const centredJS = `function(cx,cy){var e=document.elementFromPoint(cx,cy);` +
-	`for(var d=0;e&&d<8;d++,e=e.parentElement){if(e.tagName==='IFRAME'||e.tagName==='FRAME')return null;` +
-	`var r=e.getBoundingClientRect();if(Math.abs(r.left+r.width/2-cx)<=1&&Math.abs(r.top+r.height/2-cy)<=1)return e;}` +
-	`return null;}`
+// aimJS defines the helpers the aim probes share. hit resolves the element at a
+// point through open shadow roots; up steps to the parent, out of a shadow root
+// to its host; act is the nearest interactive element at or above e, or null.
+// centred is the element whose box is centred within 1px on (cx,cy) - the hit
+// there or one of its ancestors - or null when none is, or when the point is
+// over a frame, whose inside a probe cannot see.
+const aimJS = `var I='a,button,input,select,textarea,label,summary,[role=button],[role=link],[role=checkbox],` +
+	`[role=radio],[role=switch],[role=menuitem],[role=tab],[role=option],[onclick],[tabindex]';` +
+	`function hit(x,y){var e=document.elementFromPoint(x,y);` +
+	`for(var d=0;e&&e.shadowRoot&&d<32;d++){var s=e.shadowRoot.elementFromPoint(x,y);if(!s||s===e)break;e=s;}return e;}` +
+	`function up(e){return e.parentElement||(e.parentNode&&e.parentNode.host)||null;}` +
+	`function act(e){for(;e;e=up(e))if(e.matches(I))return e;return null;}` +
+	`function centred(cx,cy){for(var e=hit(cx,cy),d=0;e&&d<8;d++,e=up(e)){if(e.tagName==='IFRAME'||e.tagName==='FRAME')return null;` +
+	`var r=e.getBoundingClientRect();if(Math.abs(r.left+r.width/2-cx)<=1&&Math.abs(r.top+r.height/2-cy)<=1)return e;}return null;}`
 
-// centredBoxExpr returns the box of the element centred on (cx,cy), or null.
+// aimExactJS selects what an off-centre press would change the outcome of: on
+// a slider, a canvas or a media element the press point is itself the input,
+// and a draggable is grabbed at that offset for the whole drag.
+const aimExactJS = `'input[type=range],canvas,video,audio,[draggable=true]'`
+
+// centredBoxExpr returns the box of the element centred on (cx,cy), or null -
+// also when the centred element, or anything between it and the point, is one
+// aimExactJS names.
 func centredBoxExpr(cx, cy float64) string {
-	return fmt.Sprintf(`(function(cx,cy){var e=(%s)(cx,cy);if(!e)return null;var r=e.getBoundingClientRect();`+
-		`return{left:r.left,top:r.top,width:r.width,height:r.height};})(%g,%g)`, centredJS, cx, cy)
+	return fmt.Sprintf(`(function(cx,cy){%s;var e=centred(cx,cy);if(!e)return null;`+
+		`for(var n=hit(cx,cy);n;n=up(n)){if(n.matches(%s))return null;if(n===e)break;}`+
+		`var r=e.getBoundingClientRect();return{left:r.left,top:r.top,width:r.width,height:r.height};})(%g,%g)`,
+		aimJS, aimExactJS, cx, cy)
 }
 
 // aimHitExpr returns {i} for the first of pts that hits the element centred on
-// (cx,cy) or a node inside it, i=-1 for none.
+// (cx,cy), or a node inside it, under the same interactive element the centre
+// hits (both may be none), i=-1 for none. A row's off-centre point must not land
+// on a button nested in the row.
 func aimHitExpr(cx, cy float64, pts [][2]float64) string {
 	list := make([]string, len(pts))
 	for i, p := range pts {
 		list[i] = fmt.Sprintf("[%g,%g]", p[0], p[1])
 	}
-	return fmt.Sprintf(`(function(cx,cy,pts){var e=(%s)(cx,cy);if(!e)return{i:-1};`+
-		`for(var i=0;i<pts.length;i++){var h=document.elementFromPoint(pts[i][0],pts[i][1]);`+
-		`if(h&&(h===e||e.contains(h)))return{i:i};}return{i:-1};})(%g,%g,[%s])`,
-		centredJS, cx, cy, strings.Join(list, ","))
+	return fmt.Sprintf(`(function(cx,cy,pts){%s;var e=centred(cx,cy);if(!e)return{i:-1};var a=act(hit(cx,cy));`+
+		`for(var i=0;i<pts.length;i++){var h=hit(pts[i][0],pts[i][1]),n=h;while(n&&n!==e)n=up(n);`+
+		`if(n&&act(h)===a)return{i:i};}return{i:-1};})(%g,%g,[%s])`,
+		aimJS, cx, cy, strings.Join(list, ","))
 }
 
 // awaitStable is the fail-open settle gate. It waits until whatever element is
@@ -1295,7 +1356,8 @@ func (h *humanizer) callOn(ctx context.Context, send func(websocket.MessageType,
 // main-world evaluate is observable by the page - it can trap elementFromPoint or
 // getBoundingClientRect and read the probe as automation. An isolated world sees
 // the same DOM, so the probe expressions are unchanged. If the world cannot be
-// built the probe still runs in the main world rather than dropping the gate.
+// built the probe still runs in the main world rather than dropping the gate
+// (the aim does not: see aimAt).
 func (h *humanizer) query(sid, expr string) (map[string]any, bool) {
 	return h.queryWithin(sid, expr, queryTimeout)
 }
@@ -1326,7 +1388,7 @@ func (h *humanizer) evaluate(sid, expr string, timeout time.Duration) (map[strin
 
 // evaluateIn runs one probe in an EXPLICIT execution context. ctxID 0 is the
 // page's main world, which only a caller that can live with a page-authored
-// answer may ask for (see probe, which cannot).
+// answer may ask for (see probe and aimAt, which cannot).
 func (h *humanizer) evaluateIn(sid, expr string, ctxID int64, timeout time.Duration) (map[string]any, bool, bool) {
 	params := map[string]any{"expression": expr, cdpReturnByValue: true}
 	if ctxID != 0 {
@@ -1432,7 +1494,7 @@ func (h *humanizer) isolatedWorldWithin(sid string, timeout time.Duration) int64
 
 	ctxID = h.createWorld(sid, timeout/2)
 	if ctxID == 0 {
-		logWarn("humanize: no isolated world for session %q; probes fall back to the page's main world", sid)
+		logWarn("humanize: no isolated world for session %q; probes fall back to the page's main world and clicks press the exact point", sid)
 	}
 	h.mu.Lock()
 	h.worlds[sid] = ctxID
