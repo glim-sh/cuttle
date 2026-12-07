@@ -1511,22 +1511,39 @@ func startChrome(binary string, args []string) (processHandle, error) {
 	return h, nil
 }
 
-// chromeEnv sets TZ to the zone the args pass in --fingerprint-timezone (the last
-// one, as Chrome reads it). Patch 0032 moves only ICU's zone, while libc-formatted
-// local times such as document.lastModified read TZ, so without it they report
-// the container's UTC under a persona that says otherwise.
+// chromeEnv sets TZ, LANGUAGE and LANG from the last --fingerprint-timezone and
+// --fingerprint-locale, as Chrome reads them, because on Linux the environment is
+// the only way in: patch 0032 moves ICU's zone but libc-formatted times such as
+// document.lastModified read TZ, and Chrome ignores --lang.
+// Every Chrome process matches LANGUAGE, ahead of an inherited LC_ALL, to a locale
+// it ships, as it matches a Windows user's (en-AU gives en-GB, de-DE gives de), and
+// makes that Intl's default and the language of validationMessage in every
+// renderer, worker and out-of-process frame, attached or not.
 func chromeEnv(base, args []string) []string {
-	tz := ""
+	var tz, locale string
 	for _, a := range args {
 		if v, ok := strings.CutPrefix(a, "--fingerprint-timezone="); ok {
 			tz = v
 		}
+		if v, ok := strings.CutPrefix(a, "--fingerprint-locale="); ok {
+			locale = v
+		}
 	}
-	if tz == "" {
-		return base
+	env := slices.Clone(base)
+	if tz != "" {
+		env = setEnv(env, "TZ", tz)
 	}
-	env := slices.DeleteFunc(slices.Clone(base), func(kv string) bool { return strings.HasPrefix(kv, "TZ=") })
-	return append(env, "TZ="+tz)
+	if locale != "" {
+		env = setEnv(env, "LANGUAGE", locale)
+		env = setEnv(env, "LANG", strings.ReplaceAll(locale, "-", "_")+".UTF-8")
+	}
+	return env
+}
+
+// setEnv replaces every key entry of env with key=value.
+func setEnv(env []string, key, value string) []string {
+	env = slices.DeleteFunc(env, func(kv string) bool { return strings.HasPrefix(kv, key+"=") })
+	return append(env, key+"="+value)
 }
 
 // groupDrainTimeout is how long Chrome's helpers get to exit on their own once

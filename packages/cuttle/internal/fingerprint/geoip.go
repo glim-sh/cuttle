@@ -94,9 +94,9 @@ type ExitIPFunc func(proxyURL string) (string, error)
 // Europe, US English elsewhere.
 //
 // navigator.language, navigator.languages, Accept-Language and Intl all derive
-// from this one value (clark patch 0005 + acceptLangArg + the CDP locale pin),
-// so they cannot drift apart. An explicitly configured locale is never passed
-// through here - it wins outright.
+// from this one value (clark patch 0005 + acceptLangArg + LANGUAGE/LANG at
+// launch), so they cannot drift apart. An explicitly configured locale is never
+// passed through here - it wins outright.
 func EnglishContentLocale(locale string) string {
 	lang, region, ok := strings.Cut(locale, "-")
 	if !ok || lang == "" || region == "" {
@@ -112,7 +112,7 @@ func EnglishContentLocale(locale string) string {
 	return "en-" + region
 }
 
-// chromeEnglishRegions are the English variants in Chrome 154's language list
+// chromeEnglishRegions are the English variants in Chrome 158's language list
 // (kAcceptLanguageList in ui/base/l10n/chromium_language_matcher.cc), less the
 // en-GB-oxendict dictionary variant and the en-XA pseudolocale.
 var chromeEnglishRegions = []string{"AU", "CA", "GB", "IE", "IN", "NZ", "US", "ZA"}

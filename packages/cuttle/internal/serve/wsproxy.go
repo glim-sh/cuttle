@@ -30,9 +30,9 @@ const injectedIDBase = 2_000_000_000
 // swallowInjected re-checks exact membership, so the prefilter needs no precision.
 var injectedIDPrefilter = []byte(`"id":2000`)
 
-// methodAttachedToTarget is the frame the per-page pins (focus emulation, locale)
-// and the service_worker stamp all key off: it is the only place a new session id
-// is announced.
+// methodAttachedToTarget is the frame the per-page focus pin and the
+// service_worker stamp both key off: it is the only place a new session id is
+// announced.
 const methodAttachedToTarget = "Target.attachedToTarget"
 
 // attachedToTargetBytes is the prefilter form of methodAttachedToTarget.
@@ -55,10 +55,6 @@ var (
 	execDestroyedBytes  = []byte(`executionContextDestroyed"`)
 	execClearedBytes    = []byte(`executionContextsCleared"`)
 )
-
-// methodSetLocaleOverride pins ICU/Intl for a session; the fork's
-// --fingerprint-locale moves navigator.language but not ICU's default.
-const methodSetLocaleOverride = "Emulation.setLocaleOverride"
 
 // methodSetFocusEmulation keeps a non-foreground tab rendering. Chrome runs no
 // compositor frames for a hidden tab, so requestAnimationFrame never fires there
@@ -146,24 +142,23 @@ func (m *multiplexer) serveWS(w http.ResponseWriter, r *http.Request, cp *chrome
 	_, user, pass := fingerprint.SplitProxyAuth(cp.proxy)
 	proxyCDPWebsocket(r.Context(), clientWS, target, label, cdpSessionOpts{
 		user: user, pass: pass, humanize: m.humanize,
-		keepAlive: cp, locale: cp.locale,
+		keepAlive:     cp,
 		allowContexts: m.allowContexts,
 		secrets:       m.pool.secrets, seed: seedKey,
 	})
 }
 
 // cdpSessionOpts is the per-seed configuration a proxied CDP session needs.
-// Grouped rather than passed positionally: user/pass/locale are all bare strings
-// and transposing them is silent (wrong credentials, wrong identity).
+// Grouped rather than passed positionally: user/pass/seed are all bare strings
+// and transposing them is silent (wrong credentials, wrong secrets).
 type cdpSessionOpts struct {
 	user, pass    string // proxy credentials; user == "" means the seed has no proxy auth
 	humanize      bool
 	keepAlive     *chromeInstance // owns the tab that holds this browser open
-	locale        string          // seed locale; pins ICU/Intl per page session (see pinPage)
 	allowContexts bool            // see blockContextCreation
 	// secrets is the pool-wide secret store and seed is this connection's bucket
-	// in it. Unlike locale, the store is keyed per seed, so the key has to travel
-	// with it - the humanizer cannot derive it from the connection.
+	// in it. The store is keyed per seed, so the key has to travel with it - the
+	// humanizer cannot derive it from the connection.
 	secrets *secretStore
 	seed    string
 }
@@ -337,30 +332,20 @@ func proxyCDPWebsocket(ctx context.Context, clientWS *websocket.Conn, target, la
 		return true
 	}
 
-	// pinPage applies the per-page DevTools overrides to one session ("" for a
-	// client that dialed a page endpoint and drives its target directly):
+	// pinPage applies focus emulation to one session ("" for a client that dialed
+	// a page endpoint and drives its target directly), so a non-foreground tab
+	// keeps compositing and a driver's actionability wait cannot hang on it
+	// (methodSetFocusEmulation). It lasts as long as the session that set it,
+	// which is this proxied connection, and re-applies on the next attach. A page
+	// that navigates keeps it (it survives a renderer swap). The persona locale is
+	// not pinned here: chromeEnv sets it for every Chrome process at launch.
 	//
-	//   - focus emulation, so a non-foreground tab keeps compositing and a
-	//     driver's actionability wait cannot hang on it (methodSetFocusEmulation).
-	//   - ICU/Intl locale. The fork's --fingerprint-locale moves navigator.language
-	//     but NOT ICU's default, so Intl.DateTimeFormat().resolvedOptions().locale
-	//     keeps reporting en-US - a mismatch no real browser has and one CreepJS
-	//     surfaces directly. There is no launch flag for it (--lang is inert
-	//     headless).
-	//
-	// Both last as long as the session that set them, which is this proxied
-	// connection, and re-apply on the next attach. A page that navigates keeps
-	// them (they survive a renderer swap).
-	//
-	// The session's own commands are held until the pins are answered (see
+	// The session's own commands are held until the pin is answered (see
 	// pinGates): a navigation that overtakes an unanswered focus pin crashes the
 	// renderer, and a crashed tab answers nothing, ever, until it is reloaded.
 	pinPage := func(sid string) {
 		if !sendInjected(methodSetFocusEmulation, sid, map[string]any{"enabled": true}) {
 			return
-		}
-		if opts.locale != "" {
-			sendInjected(methodSetLocaleOverride, sid, map[string]any{keyLocale: opts.locale})
 		}
 		gates.arm(sid, nextInjected-1)
 	}
@@ -422,9 +407,9 @@ func proxyCDPWebsocket(ctx context.Context, clientWS *websocket.Conn, target, la
 			gates.releaseAnswered(injectedIDs)
 			continue
 		}
-		// One scan for the frame both the per-page pins and the service_worker stamp
-		// key off, reused by each below rather than rescanned - the needle is long
-		// and frames are uncapped (wsReadLimit), so a second pass is not free.
+		// One scan for the frame both the per-page focus pin and the service_worker
+		// stamp key off, reused by each below rather than rescanned - the needle is
+		// long and frames are uncapped (wsReadLimit), so a second pass is not free.
 		isAttach := typ == websocket.MessageText && bytes.Contains(data, attachedToTargetBytes)
 		if isAttach {
 			if psid := attachedPageSession(data); psid != "" {
@@ -671,7 +656,7 @@ func (g *pinGates) wait(ctx context.Context, frame []byte) {
 			delete(g.gates, msg.SessionID)
 		}
 		g.mu.Unlock()
-		logWarn("page session %q: its focus/locale pins went unanswered for %s - releasing its commands anyway", msg.SessionID, pinGateTimeout)
+		logWarn("page session %q: its focus pin went unanswered for %s - releasing its commands anyway", msg.SessionID, pinGateTimeout)
 	}
 }
 
@@ -829,8 +814,8 @@ func stampSWContext(data []byte) []byte {
 }
 
 // swallowInjected reports whether data is the browser's response to a command
-// the proxy originated (proxy-auth, the per-page focus/locale pins), and consumes it. The client
-// never sent those ids, so forwarding the reply can fault a strict driver.
+// the proxy originated (proxy-auth, the per-page focus pin), and consumes it. The
+// client never sent those ids, so forwarding the reply can fault a strict driver.
 func swallowInjected(data []byte, injectedIDs map[int64]string) bool {
 	msg, ok := decodeCDP(data)
 	if !ok {
@@ -846,14 +831,6 @@ func swallowInjected(data []byte, injectedIDs map[int64]string) bool {
 	}
 	delete(injectedIDs, mid)
 	if e, hasErr := msg["error"]; hasErr {
-		// Emulation.setLocaleOverride is claimed per DevTools session but applied per
-		// renderer PROCESS, so every session after the first to touch a given
-		// renderer is refused - while still inheriting the locale the first one set.
-		// Expected and benign, so it stays out of the log; see
-		// docs/2608-18-improvements-issues-research for the real fix.
-		if method == methodSetLocaleOverride && strings.Contains(errText(e), "Another locale override") {
-			return true
-		}
 		logWarn("injected CDP command failed (%s): %v", method, e)
 	}
 	return true
@@ -861,8 +838,8 @@ func swallowInjected(data []byte, injectedIDs map[int64]string) bool {
 
 // attachedPageSession returns the session id a Target.attachedToTarget frame
 // announces for a PAGE target, or "" for anything else. Page targets only: the
-// per-page pins are meaningless on workers/service_workers, and an error reply
-// there would just be noise.
+// per-page focus pin is meaningless on workers/service_workers, and an error
+// reply there would just be noise.
 func attachedPageSession(data []byte) string {
 	msg, ok := decodeCDP(data)
 	if !ok || asString(msg[cdpMethod]) != methodAttachedToTarget {
@@ -955,15 +932,6 @@ func blockBrowserTeardown(data []byte) (bool, []byte) {
 		return true, nil
 	}
 	return true, out
-}
-
-// errText pulls the message out of a CDP error object for classification.
-func errText(e any) string {
-	m, _ := e.(map[string]any)
-	if m == nil {
-		return ""
-	}
-	return asString(m["message"])
 }
 
 // contextIdentityParams are Target.createBrowserContext params that would move a

@@ -638,19 +638,31 @@ warm cache volume keeps a rebuild to minutes.
      renderer is spoofed), both of which a real headless Mac fails.
      **Only `abrahamjuliot.github.io` is the real thing** - upstream's README
      flags the `creepjs.org` / `creepjs.com` style domains as malicious mirrors.
-   - [deviceandbrowserinfo.com/are_you_a_bot](https://deviceandbrowserinfo.com/are_you_a_bot)
-     - the only public page that names CDP. Returns JSON with
-     `isAutomatedWithCDP`, `isAutomatedWithCDPInWebWorker`, `isWebGLInconsistent`
-     and `isHeadlessChrome`; the
+   - [deviceandbrowserinfo.com/are_you_a_bot](https://deviceandbrowserinfo.com/are_you_a_bot) -
+     names CDP directly. Returns JSON with `isAutomatedWithCDP`,
+     `isAutomatedWithCDPInWebWorker`, `isWebGLInconsistent` and
+     `isHeadlessChrome`; the
      [interactions variant](https://deviceandbrowserinfo.com/are_you_a_bot_interactions)
      adds `hasCDPMouseLeak`. That last one is live against real Chromium and is
-     the one that matters here, because cuttle dispatches input over raw CDP.
+     the one that matters here, because cuttle dispatches input over raw CDP. The
+     page scores nothing until its login form is submitted, so `detect.py` clicks
+     into the fields, types the login and submits it with input shaped as
+     production sends it (through the daemon's humanizer when one is in the path),
+     then reads `#jsonResult`. The response carries only the verdict, so it also
+     applies the page's own rule locally - a leak is any of the first six mouse
+     events with `screenX === pageX` and `screenY === pageY` - and records how far
+     each click landed from the field's centre.
    - [rebrowser-bot-detector](https://bot-detector.rebrowser.net/) - driver-layer
      leaks, not persona plausibility. Its probes must be triggered from the
      driver; results land in `#detections-json`.
    - [botstop.io](https://botstop.io/) - a live production detector used as a
-     pass/fail oracle. It deliberately shows no signal breakdown, so it tells you
-     *whether*, never *why*.
+     pass/fail oracle. Since v12 it lists every signal it checks, with the points
+     each triggered one adds, so it now tells you *why* as well as *whether*. The
+     prose names HUMAN and AUTOMATED whatever the verdict, so `detect.py` and
+     `realref.py` wait for `#allTestsDone` (the page's own "tests finished"
+     marker) and read the version, verdict, score and triggered signals from their
+     elements. The author re-weights signals between versions, which is why the
+     version is recorded with them.
 
    Weak targets, kept only for continuity: `bot.sannysoft.com` is the 2018 Intoli
    and fpscanner checks unchanged, so passing it means you did not fail 2018;
