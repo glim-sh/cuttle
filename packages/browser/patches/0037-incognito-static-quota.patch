@@ -1,10 +1,8 @@
 # clark-browser — Copyright 2026 Clark Labs Inc. — MIT
 # cuttle-stealth-chromium patch #37 — both incognito quota features enabled
 # Source: chromium 154.0.8037.57 storage/browser/quota/quota_features.cc
-# Idea: ungoogled ships kIncognitoStaticStorageQuota ("avoid fingerprinting
-# and incognito detection" per its own description) and kIncreaseIncognitoStorageQuota,
-# both disabled by default. Enable both. Upstream enables kIncognitoStaticStorageQuota
-# by default since 154, so only kIncreaseIncognitoStorageQuota is patched.
+# Chromium 158 has launched static incognito storage quotas and removed the
+# kIncognitoStaticStorageQuota kill switch. This patch enables the larger quota.
 diff --git a/storage/browser/quota/quota_features.cc b/storage/browser/quota/quota_features.cc
 --- a/storage/browser/quota/quota_features.cc
 +++ b/storage/browser/quota/quota_features.cc
