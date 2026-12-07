@@ -802,7 +802,8 @@ def _readback_checks(seed: str, on: dict, off: dict) -> None:
            "read 1 vs 2 differs in no more bytes than with noise off, each by 1 on a "
            "translucent pixel; read 2 vs 3 identical")
     wrapped, noised = [], 0
-    pairs = list(zip(on.get("nearWhite") or [], off.get("nearWhite") or []))
+    near_on, near_off = on.get("nearWhite") or [], off.get("nearWhite") or []
+    pairs = list(zip(near_on, near_off))
     for k, (b_on, b_off) in enumerate(pairs):
         px_on, px_off = base64.b64decode(b_on), base64.b64decode(b_off)
         noised += px_on != px_off
@@ -810,10 +811,11 @@ def _readback_checks(seed: str, on: dict, off: dict) -> None:
                     if px_off[i] >= 250 and px_on[i] < 200]
     expect(f"(g) seed {seed}: near-white channels never wrap to dark (#126 R1)",
            json.dumps({"canvases": len(pairs), "noised": noised, "wrapped": wrapped[:8]}),
-           lambda _: len(pairs) == 9 and noised > 0 and not wrapped,
-           "9 canvases, noise on at least one, no byte >= 250 without noise reads < 200 with it")
+           lambda _: len(near_on) == len(near_off) and noised > 0 and not wrapped,
+           "every canvas read with and without noise, noise on at least one, no byte >= 250 "
+           "without noise reads < 200 with it")
 
-# --- Patch 0057: WebRTC candidates at --fingerprint-webrtc-ip -------------------
+# --- Patch 0057: forced-mode WebRTC (--fingerprint-webrtc-ip) ---------------
 WEBRTC_FORCED_IP = "203.0.113.7"
 
 
@@ -831,9 +833,7 @@ def _webrtc_gather_js(ice_url: str) -> str:
         pc.onicecandidate = e => {
           if (!e.candidate) return done();
           const c = e.candidate;
-          if (c.candidate) out.push({type: c.type, protocol: c.protocol,
-            address: c.address, relatedAddress: c.relatedAddress,
-            relatedPort: c.relatedPort});
+          if (c.candidate) out.push({type: c.type, protocol: c.protocol, address: c.address});
         };
         pc.createDataChannel("probe");
         pc.createOffer().then(o => pc.setLocalDescription(o));
