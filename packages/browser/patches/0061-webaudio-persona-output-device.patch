@@ -1,6 +1,6 @@
 # cuttle stealth-chromium patch #61 - AudioContext reports the persona's device.
 #
-# Source: chromium 156.0.8078.47
+# Source: chromium 158.0.8127.107 (ungoogled-chromium applied)
 #   content/renderer/media/renderer_webaudiodevice_impl.cc
 #
 # The container has no audio output device, so the audio service answers the
@@ -27,39 +27,25 @@
 diff --git a/content/renderer/media/renderer_webaudiodevice_impl.cc b/content/renderer/media/renderer_webaudiodevice_impl.cc
 --- a/content/renderer/media/renderer_webaudiodevice_impl.cc
 +++ b/content/renderer/media/renderer_webaudiodevice_impl.cc
-@@ -10,6 +10,7 @@
- #include <string>
- 
- #include "base/check_op.h"
-+#include "base/command_line.h"
- #include "base/feature_list.h"
- #include "base/functional/bind.h"
- #include "base/memory/ptr_util.h"
-@@ -35,6 +36,7 @@
- #include "media/base/output_device_info.h"
- #include "media/base/silent_sink_suspender.h"
- #include "media/base/speech_recognition_client.h"
-+#include "third_party/blink/common/cuttle_fingerprint_switches.h"
- #include "third_party/blink/public/platform/audio/web_audio_device_source_type.h"
- #include "third_party/blink/public/platform/modules/webrtc/webrtc_logging.h"
- #include "third_party/blink/public/platform/task_type.h"
-@@ -109,6 +111,24 @@
+@@ -26,6 +26,7 @@
+ #include "base/task/thread_pool.h"
+ #include "base/time/time.h"
+ #include "base/trace_event/trace_event.h"
++#include "chrome/common/cuttle_seed.h"
+ #include "media/audio/audio_features.h"
+ #include "media/audio/null_audio_sink.h"
+ #include "media/base/audio_bus.h"
+@@ -110,6 +111,18 @@
    NOTREACHED();
  }
  
-+bool CuttlePersonaIsWindows() {
-+  return base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
-+             cuttle::switches::kFingerprintPlatform) == "windows";
-+}
-+
 +// cuttle-stealth #61: the default output device's buffer size in real Chrome
 +// 154 at 48 kHz, or 0 when no persona is active.
 +int CuttlePersonaDeviceFrames() {
-+  if (CuttlePersonaIsWindows()) {
++  if (cuttle::seed::GetPersona() == cuttle::seed::Persona::kWindows) {
 +    return 480;
 +  }
-+  if (base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
-+          cuttle::switches::kFingerprintPlatform) == "macos") {
++  if (cuttle::seed::GetPersona() == cuttle::seed::Persona::kMacOS) {
 +    return 256;
 +  }
 +  return 0;
@@ -68,14 +54,14 @@ diff --git a/content/renderer/media/renderer_webaudiodevice_impl.cc b/content/re
  scoped_refptr<media::AudioRendererSink> GetNullAudioSink(
      const scoped_refptr<base::SequencedTaskRunner>& task_runner) {
    return base::MakeRefCounted<media::NullAudioSink>(task_runner);
-@@ -199,6 +219,18 @@
+@@ -200,6 +213,18 @@
            resolved_context_sample_rate, scaled_default_buffer_size);
        break;
      case WebAudioLatencyHint::kCategoryPlayback:
 +      // cuttle-stealth #61: the Windows branch of GetHighLatencyBufferSize,
 +      // 20 ms rounded up to a multiple of the device buffer, not to a power of
 +      // two as on Linux (which macOS shares).
-+      if (CuttlePersonaIsWindows()) {
++      if (cuttle::seed::GetPersona() == cuttle::seed::Persona::kWindows) {
 +        const int device_frames = std::max(scaled_default_buffer_size, 1);
 +        output_buffer_size = std::max(
 +            device_frames,
@@ -87,7 +73,7 @@ diff --git a/content/renderer/media/renderer_webaudiodevice_impl.cc b/content/re
        output_buffer_size = media::AudioLatency::GetHighLatencyBufferSize(
            resolved_context_sample_rate, scaled_default_buffer_size);
        break;
-@@ -292,6 +324,20 @@
+@@ -302,6 +327,20 @@
          base::BindOnce(&RendererWebAudioDeviceImpl::NotifyRenderError,
                         weak_ptr_factory_.GetWeakPtr()));
    }

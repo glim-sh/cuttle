@@ -29,6 +29,12 @@
 
 namespace cuttle::seed {
 
+enum class Persona { kNone, kWindows, kMacOS, kLinux };
+
+// The persona named by --fingerprint-platform, memoized per process.
+// kNone when the switch is absent or names no known persona.
+Persona GetPersona();
+
 // Returns the seed string set via --fingerprint, or, when that is unset or
 // empty, the one this process drew at random (see SeedString()).
 std::string Get();
@@ -58,7 +64,7 @@ ScreenSize Screen();
 
 // Device pixel ratio for the persona, keyed by --fingerprint-platform:
 // macos -> 2.0 (retina), windows/linux -> 1.0. Returns 0 when the switch is
-// absent, meaning "no persona is active, use the real display's ratio".
+// absent or unrecognized, meaning "no persona is active, use the real display's ratio".
 // Every site that reports or selects on DPR must go through this so
 // window.devicePixelRatio, @media (resolution) and srcset can never disagree.
 double DevicePixelRatio();
@@ -83,6 +89,10 @@ struct NetworkQuality {
   double downlink_mbps;
 };
 NetworkQuality Network();
+
+// An opt-out switch is enabled unless its value is "0" or ASCII "false"
+// (case-insensitive).
+bool OptOutSwitchEnabled(std::string_view name);
 
 // Whether canvas/WebGL/audio noise is enabled (default true). False if
 // --fingerprint-noise=false explicitly.

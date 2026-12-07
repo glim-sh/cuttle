@@ -31,10 +31,9 @@ constexpr uint64_t kKey[2] = {
 };
 
 // Memoized: Hash() runs on hot paths (canvas, audio, WebGL noise), and the
-// command line is immutable after process start. An empty seed means "auto":
-// the browser process draws one, and patch #50 passes that value to every
-// renderer, so a page's out-of-process frames and workers - and the browser's
-// own consumers (patch #65) - share one identity instead of one per process.
+// command line is immutable after process start. Patch #50 forwards the
+// browser's draw for an explicitly empty --fingerprint. When the switch is
+// absent, each process draws independently.
 const std::string& SeedString() {
   static const base::NoDestructor<std::string> kSeed([] {
     std::string seed =
@@ -110,6 +109,19 @@ const char* CanonicalEffectiveType(std::string_view value) {
 
 }  // namespace
 
+Persona GetPersona() {
+  static const Persona persona = [] {
+    const std::string platform =
+        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
+            cuttle::switches::kFingerprintPlatform);
+    if (platform == "windows") return Persona::kWindows;
+    if (platform == "macos") return Persona::kMacOS;
+    if (platform == "linux") return Persona::kLinux;
+    return Persona::kNone;
+  }();
+  return persona;
+}
+
 std::string Get() { return SeedString(); }
 
 uint64_t Hash(std::string_view key) {
@@ -184,18 +196,15 @@ ScreenSize Screen() {
 }
 
 double DevicePixelRatio() {
-  // Memoized for the same reason as Screen(): patch #54 reads this from
-  // Document::DevicePixelRatio(), i.e. once per srcset / image-set() selection
-  // and per DPR client hint, where returning a std::string by value each time
-  // is pure waste.
-  static const double kValue = []() -> double {
-    const std::string plat = base::CommandLine::ForCurrentProcess()
-                                 ->GetSwitchValueASCII(
-                                     cuttle::switches::kFingerprintPlatform);
-    if (plat.empty()) return 0.0;  // no persona - caller keeps the real ratio
-    return plat == "macos" ? 2.0 : 1.0;
-  }();
-  return kValue;
+  switch (GetPersona()) {
+    case Persona::kMacOS:
+      return 2.0;
+    case Persona::kWindows:
+    case Persona::kLinux:
+      return 1.0;
+    case Persona::kNone:
+      return 0.0;
+  }
 }
 
 uint32_t TaskbarHeight() {
@@ -209,10 +218,9 @@ uint32_t TaskbarHeight() {
         v < 200) {
       return v;
     }
-    const std::string plat = cl->GetSwitchValueASCII(
-        cuttle::switches::kFingerprintPlatform);
-    if (plat == "macos") return 95;
-    if (plat == "linux") return 0;
+    const Persona persona = GetPersona();
+    if (persona == Persona::kMacOS) return 95;
+    if (persona == Persona::kLinux) return 0;
     return 48;  // windows default
   }();
   return kValue;
@@ -221,8 +229,7 @@ uint32_t TaskbarHeight() {
 uint32_t MenuBarHeight() {
   // Memoized: window.screenY and every mouse and pointer event read it.
   static const uint32_t kValue = []() -> uint32_t {
-    if (base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
-            cuttle::switches::kFingerprintPlatform) != "macos") {
+    if (GetPersona() != Persona::kMacOS) {
       return 0;
     }
     // NSScreen.visibleFrame's top inset, which is what Chrome on a Mac reports:
@@ -289,14 +296,14 @@ NetworkQuality Network() {
   return value;
 }
 
+bool OptOutSwitchEnabled(std::string_view name) {
+  const std::string value =
+      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(name);
+  return value != "0" && !base::EqualsCaseInsensitiveASCII(value, "false");
+}
+
 bool NoiseEnabled() {
-  auto* cl = base::CommandLine::ForCurrentProcess();
-  if (cl->HasSwitch(cuttle::switches::kFingerprintNoise)) {
-    std::string v = cl->GetSwitchValueASCII(
-        cuttle::switches::kFingerprintNoise);
-    if (base::ToLowerASCII(v) == "false" || v == "0") return false;
-  }
-  return true;
+  return OptOutSwitchEnabled(cuttle::switches::kFingerprintNoise);
 }
 
 std::string BrandVersion() {
