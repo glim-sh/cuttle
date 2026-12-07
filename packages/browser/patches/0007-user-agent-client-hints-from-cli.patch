@@ -3,13 +3,13 @@
 # --fingerprint-platform, --fingerprint-platform-version, --fingerprint-brand,
 # and --fingerprint-brand-version.
 #
-# Source: chromium 156.0.8078.47
+# Source: chromium 158.0.8127.107 (ungoogled-chromium applied)
 #   components/embedder_support/user_agent_utils.cc
 diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedder_support/user_agent_utils.cc
 --- a/components/embedder_support/user_agent_utils.cc
 +++ b/components/embedder_support/user_agent_utils.cc
-@@ -32,6 +32,8 @@
- #include "components/prefs/pref_service.h"
+@@ -28,6 +28,8 @@
+ #include "components/embedder_support/switches.h"
  #include "components/version_info/version_info.h"
  #include "net/http/http_util.h"
 +#include "third_party/blink/common/cuttle_fingerprint_switches.h"
@@ -17,12 +17,13 @@ diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedd
  #include "third_party/blink/public/common/features.h"
  #include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
  
-@@ -662,8 +664,141 @@
+@@ -633,9 +635,142 @@
+   return std::string(version_info::GetOSType());
  #endif
  }
- 
-+namespace {
 +
++namespace {
+ 
 +bool HasCuttleUserAgentMetadataOverride() {
 +  auto* cl = base::CommandLine::ForCurrentProcess();
 +  return cl->HasSwitch(cuttle::switches::kFingerprint) ||
@@ -160,7 +161,7 @@ diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedd
      only_low_entropy_ch = true;
    blink::UserAgentMetadata metadata;
  
-@@ -672,6 +807,8 @@
+@@ -644,6 +779,8 @@
        GetUserAgentBrandMajorVersionListInternal(std::nullopt);
    metadata.mobile = GetMobileBitForUAMetadata();
    metadata.platform = GetPlatformForUAMetadata();
@@ -169,7 +170,7 @@ diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedd
  
    // For users providing a valid user-agent override via the command line:
    // If kUACHOverrideBlank is enabled, set user-agent metadata with the
-@@ -680,7 +817,7 @@
+@@ -652,7 +789,7 @@
    // Notes: Sending low entropy hints with empty values may cause requests being
    // blocked by web application firewall software, etc.
    std::optional<std::string> custom_ua = GetUserAgentFromCommandLine();
@@ -178,7 +179,7 @@ diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedd
      return base::FeatureList::IsEnabled(blink::features::kUACHOverrideBlank)
                 ? blink::UserAgentMetadata()
                 : metadata;
-@@ -700,6 +837,8 @@
+@@ -672,6 +809,8 @@
    metadata.bitness = GetCpuBitness();
    metadata.wow64 = IsWoW64();
    metadata.platform_version = GetPlatformVersion();
