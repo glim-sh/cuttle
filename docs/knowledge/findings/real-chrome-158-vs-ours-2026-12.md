@@ -1,11 +1,11 @@
 ---
 type: Finding
 title: Real Chrome 158 vs our build, December 2026 - which differences the build causes and which CDP causes
-description: Side-by-side probes of real Chrome 158.0.8127.108 on Windows 11 and macOS against our build under both personas - the 158 build removes the 156 build's Math.tanh host libm bits, gzip OS byte, Blob native endings, instant WebGL renderer reads, unavailable built-in AI, client hints that disagree with JS, macOS text-canvas first-read mismatch, unconnectable in-page WebRTC pair and missing WEBGL_shader_pixel_local_storage; the Windows persona's C:/x URL parse, built-in AI answers that copy a fresh profile rather than a seeded one, the macOS stroked-shape first read, STUN silence, slower macOS GPU round trips and botstop's Widevine and shader-timing signals remain; the CDP-caused differences (empty window.onerror source under Runtime.enable, pointer pressure 0 without force, the CDP timezone and locale overrides) real Chrome shows too.
+description: Side-by-side probes of real Chrome 158.0.8127.108 on Windows 11 and macOS against our build under both personas - the 158 build removes the 156 build's Math.tanh host libm bits, gzip OS byte, Blob native endings, instant WebGL renderer reads, unavailable built-in AI, client hints that disagree with JS, macOS text-canvas first-read mismatch, unconnectable in-page WebRTC pair and missing WEBGL_shader_pixel_local_storage; the Windows persona's C:/x URL parse, a LanguageDetector.create() that never settles, the macOS stroked-shape first read, STUN silence, slower macOS GPU round trips and botstop's Widevine and shader-timing signals remain; the CDP-caused differences (empty window.onerror source under Runtime.enable, pointer pressure 0 without force, the CDP timezone and locale overrides) real Chrome shows too.
 tags: [stealth, fingerprint, measurement, chrome-158, cdp, persona]
 status: stable
 stale_after: "2027-03-01T00:00:00+00:00"
-generated: { by: claude-code/opus-5-5, at: "2026-12-07T21:10:00Z" }
+generated: { by: claude-code/opus-5-5, at: "2026-12-07T21:30:00Z" }
 sources:
   - id: probes
     resource: "/packages/browser/benches/probes.py (PROBES and the CDP-driven ACTIONS, run by probes.run) and /packages/browser/benches/realref.py"
@@ -75,15 +75,21 @@ result below is sorted by cause.
   spoofed answer, so on the 158 build's Windows persona the renderer reads at
   9.8-10.2 calls/ms (real 10.8-11.8), in step with the numeric caps that make
   the same round trip.[^capture][^posture][^p16]
-- **Built-in AI no longer answers `unavailable`.** The 156 build answered
-  `unavailable` at once for Summarizer and LanguageModel, and LanguageDetector
-  `downloadable`. Patch 0072 copies real Chrome on a fresh profile in the first
-  capture: the 158 build answers `downloadable` after 2034 ms on the Windows
-  persona, never settles on the macOS persona, and has LanguageDetector
-  `available` on both. Only `availability()` changed: after a user activation
-  on Windows, `create()` rejects with InvalidStateError at once where real
-  Chrome would start the model download. Seeded real Chrome answers
-  differently; see below.[^capture][^posture][^p72]
+- **Built-in AI.** The 156 build answered `unavailable` at once for
+  Summarizer and LanguageModel, and LanguageDetector `downloadable`. Real
+  Chrome 158 under its variations seed answers `downloadable` once its model
+  check has run: on macOS the first query in the process takes 458-1021 ms,
+  on Windows the check is done about 5.5 s after launch (a query 3 s after
+  launch waited 2490 ms, one 20 s after launch took 1 ms), and later queries
+  answer at once. A fresh profile without the seed is no stable target: it
+  answered after about 2 s or never, run to run. Under patch 0072 the 158
+  build answers the same way, `downloadable` after 933 ms on the macOS
+  persona's first query and 1 ms on the Windows persona's, with
+  LanguageDetector `available` on both, as an everyday profile that holds
+  the detection model reads. Only `availability()` changed: before a user
+  activation `create()` rejects with NotAllowedError as real Chrome does;
+  after one it rejects with InvalidStateError at once where real Chrome would
+  start the model download.[^seeded][^posture][^p72]
 - **Client hints on the wire disagreed with JS.** The 156 build sent
   Device-Memory 32 against JS 16, RTT and Downlink from the real network
   estimator against the seeded `navigator.connection`, and on the macOS
@@ -117,14 +123,11 @@ result below is sorted by cause.
   analytic AA whose faint edge lands on the rounding ties, while the
   container strokes it with 4x MSAA, which does not; see
   [Container 2D canvas rasterizes like a Mac, not like Windows](/findings/container-canvas-raster-path.md).[^posture][^p55]
-- **Built-in AI under the variations seed.** Real Chrome 158 with its seed
-  answers `downloadable` for LanguageModel and Summarizer after 1 ms on
-  Windows and 638 ms on macOS; ours takes 2034 ms on the Windows persona and
-  never settles on the macOS persona. Seeded real Mac also answers
-  LanguageDetector `downloadable` where ours answers `available`. A fresh
-  profile is no stable target: a second fresh Windows capture never settled
-  for LanguageModel and Summarizer and answered LanguageDetector
-  `downloadable`.[^seeded][^posture][^p72]
+- **`LanguageDetector.create()`** never settles on ours: the persona
+  reports the detection model as present, but ungoogled ships none. Real
+  Chrome creates a detector within about 1 s when the model is present or
+  downloads quickly, and rejects with NotAllowedError without a user
+  activation when it is not.[^seeded][^p72]
 - **STUN.** A page's STUN server sees 0 binding requests from ours (real 4)
   and the page gathers no server-reflexive candidate (real gathers one):
   forced WebRTC turns STUN off and lets UDP reach only the frame's own

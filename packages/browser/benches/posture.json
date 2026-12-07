@@ -74,7 +74,7 @@
               "name": "Side-Channel: GPU Shader Time",
               "points": 25,
               "probe": "WebGL 96-tap trilinear texture2D",
-              "value": "195.6 ms for 6 blended 256\u00d7256 passes: software rasterizer, or an old or busy GPU"
+              "value": "192.7 ms for 6 blended 256\u00d7256 passes: software rasterizer, or an old or busy GPU"
             }
           ],
           "triggered": [
@@ -113,9 +113,9 @@
           "isBot": false,
           "local": {
             "clickOffsetPx": {
-              "email": 34,
-              "password": 21,
-              "submit": 31
+              "email": 27,
+              "password": 10,
+              "submit": 12
             },
             "leak": false,
             "window": {
@@ -238,18 +238,6 @@
               "level": "warning",
               "section": "signals",
               "value": "Detected masked or inconsistent location data (light)"
-            },
-            {
-              "label": "hasUserAgent",
-              "level": "bad",
-              "section": "bot",
-              "value": "true"
-            },
-            {
-              "label": "hasNavigator",
-              "level": "bad",
-              "section": "bot",
-              "value": "true"
             }
           ],
           "level": "bad",
@@ -354,15 +342,15 @@
             "userBufferIntact": true
           },
           "audio_clock": {
-            "audioSeconds": 3.002666666666667,
+            "audioSeconds": 2.997333333333333,
             "baseLatency": 0.005333333333333333,
             "outputLatency": 0.016,
-            "outputTimestampLagMs": 1.7,
-            "ratio": 1.0007554548361974,
+            "outputTimestampLagMs": 5.2,
+            "ratio": 0.9990112099861428,
             "sampleRate": 48000,
             "startDelayMs": 10,
             "state": "running",
-            "wallSeconds": 3.000399999976158
+            "wallSeconds": 3.000300000011921
           },
           "builtin_ai": {
             "LanguageDetector": {
@@ -371,8 +359,8 @@
               "type": "function"
             },
             "LanguageModel": {
-              "availability": "never settled",
-              "ms": 5000,
+              "availability": "downloadable",
+              "ms": 933,
               "type": "function"
             },
             "Proofreader": {
@@ -382,8 +370,8 @@
               "type": "undefined"
             },
             "Summarizer": {
-              "availability": "never settled",
-              "ms": 5000,
+              "availability": "downloadable",
+              "ms": 934,
               "type": "function"
             },
             "Translator": {
@@ -1007,17 +995,17 @@
             "size": 48
           },
           "last_modified": {
-            "date": "Mon Dec 07 2026 15:41:44 GMT-0500 (Eastern Standard Time)",
+            "date": "Mon Dec 07 2026 16:21:02 GMT-0500 (Eastern Standard Time)",
             "gapMinutes": 0,
-            "lastModified": "12/07/2026 15:41:44",
+            "lastModified": "12/07/2026 16:21:02",
             "offsetMinutes": 300,
             "temporal": "America/New_York",
             "timeZone": "America/New_York"
           },
           "last_modified_tz_override": {
-            "date": "Mon Dec 07 2026 15:41:53 GMT-0500 (Eastern Standard Time)",
+            "date": "Mon Dec 07 2026 16:21:07 GMT-0500 (Eastern Standard Time)",
             "gapMinutes": 0,
-            "lastModified": "12/07/2026 15:41:53",
+            "lastModified": "12/07/2026 16:21:07",
             "offsetMinutes": 300,
             "temporal": "America/New_York",
             "timeZone": "America/New_York"
@@ -7993,26 +7981,26 @@
             },
             "webgl": {
               "callsPerMs": {
-                "ALIASED_LINE_WIDTH_RANGE": 18.8,
-                "DEPTH_BITS": 17,
-                "MAX_TEXTURE_SIZE": 4740.4,
-                "RED_BITS": 13.6,
-                "RENDERER": 2535,
-                "SAMPLES": 17.4,
-                "UNMASKED_RENDERER_WEBGL": 15.8
+                "ALIASED_LINE_WIDTH_RANGE": 3.6,
+                "DEPTH_BITS": 7,
+                "MAX_TEXTURE_SIZE": 4541.8,
+                "RED_BITS": 11.2,
+                "RENDERER": 2765.2,
+                "SAMPLES": 8,
+                "UNMASKED_RENDERER_WEBGL": 14.8
               },
               "extensionCount": 35,
               "pixelLocalStorage": false
             },
             "webgl2": {
               "callsPerMs": {
-                "ALIASED_LINE_WIDTH_RANGE": 17.8,
-                "DEPTH_BITS": 17,
-                "MAX_TEXTURE_SIZE": 4109.4,
-                "RED_BITS": 16.6,
-                "RENDERER": 3279,
-                "SAMPLES": 17.4,
-                "UNMASKED_RENDERER_WEBGL": 17
+                "ALIASED_LINE_WIDTH_RANGE": 1.6,
+                "DEPTH_BITS": 3.6,
+                "MAX_TEXTURE_SIZE": 4476,
+                "RED_BITS": 6.2,
+                "RENDERER": 2865.6,
+                "SAMPLES": 2.2,
+                "UNMASKED_RENDERER_WEBGL": 7.4
               },
               "extensionCount": 32,
               "pixelLocalStorage": true
@@ -8071,7 +8059,7 @@
             "connected": true,
             "connectionState": "connected",
             "iceConnectionState": "connected",
-            "ms": 10,
+            "ms": 8,
             "pair": {
               "local": [
                 "host",
@@ -16179,7 +16167,7 @@
               "name": "Side-Channel: Subnormal Arithmetic (CPU Vendor)",
               "points": 0,
               "probe": "one multiply loop, on subnormal and on normal numbers",
-              "value": "1\u00d7 as long on subnormal numbers: no assist, as on AMD Zen and ARM"
+              "value": "1.43\u00d7 as long on subnormal numbers: no assist, as on AMD Zen and ARM"
             }
           ],
           "triggered": [
@@ -16194,19 +16182,15 @@
           "version": "v13.0"
         },
         "browserscan": {
-          "antidetectNamed": [
-            "1",
-            "5",
-            "1"
-          ],
-          "authenticity": 85,
+          "antidetectNamed": [],
+          "authenticity": 90,
           "failed": [
-            "hardware.isOSCCorrect",
-            "software.isTimezoneCorrect",
-            "experimental.isOSCCorrect",
-            "experimental.isCIDCorrect"
+            "software.isTimezoneCorrect"
           ],
-          "incomplete": []
+          "incomplete": [
+            "hardware",
+            "component"
+          ]
         },
         "browserscan_bot": "Normal",
         "cdp_mouse_leak": {
@@ -16216,9 +16200,9 @@
           "isBot": false,
           "local": {
             "clickOffsetPx": {
-              "email": 16,
-              "password": 10,
-              "submit": 8
+              "email": 21,
+              "password": 16,
+              "submit": 38
             },
             "leak": false,
             "window": {
@@ -16352,6 +16336,18 @@
               "level": "bad",
               "section": "location",
               "value": null
+            },
+            {
+              "label": "hasUserAgent",
+              "level": "bad",
+              "section": "bot",
+              "value": "true"
+            },
+            {
+              "label": "hasNavigator",
+              "level": "bad",
+              "section": "bot",
+              "value": "true"
             }
           ],
           "level": "bad",
@@ -16459,22 +16455,22 @@
             "audioSeconds": 3,
             "baseLatency": 0.01,
             "outputLatency": 0.032,
-            "outputTimestampLagMs": 9.6,
-            "ratio": 0.9999000099989069,
+            "outputTimestampLagMs": 9.3,
+            "ratio": 0.9998000399920093,
             "sampleRate": 48000,
             "startDelayMs": 10,
             "state": "running",
-            "wallSeconds": 3.0003000000002795
+            "wallSeconds": 3.000599999999977
           },
           "builtin_ai": {
             "LanguageDetector": {
               "availability": "available",
-              "ms": 0,
+              "ms": 1,
               "type": "function"
             },
             "LanguageModel": {
               "availability": "downloadable",
-              "ms": 2034,
+              "ms": 1,
               "type": "function"
             },
             "Proofreader": {
@@ -16485,12 +16481,12 @@
             },
             "Summarizer": {
               "availability": "downloadable",
-              "ms": 2034,
+              "ms": 1,
               "type": "function"
             },
             "Translator": {
               "availability": "downloadable",
-              "ms": 0,
+              "ms": 1,
               "type": "function"
             },
             "Writer": {
@@ -17109,17 +17105,17 @@
             "size": 48
           },
           "last_modified": {
-            "date": "Mon Dec 07 2026 15:43:13 GMT-0500 (Eastern Standard Time)",
+            "date": "Mon Dec 07 2026 16:21:03 GMT-0500 (Eastern Standard Time)",
             "gapMinutes": 0,
-            "lastModified": "12/07/2026 15:43:13",
+            "lastModified": "12/07/2026 16:21:03",
             "offsetMinutes": 300,
             "temporal": "America/New_York",
             "timeZone": "America/New_York"
           },
           "last_modified_tz_override": {
-            "date": "Mon Dec 07 2026 15:43:19 GMT-0500 (Eastern Standard Time)",
+            "date": "Mon Dec 07 2026 16:21:07 GMT-0500 (Eastern Standard Time)",
             "gapMinutes": 0,
-            "lastModified": "12/07/2026 15:43:19",
+            "lastModified": "12/07/2026 16:21:07",
             "offsetMinutes": 300,
             "temporal": "America/New_York",
             "timeZone": "America/New_York"
@@ -24095,26 +24091,26 @@
             },
             "webgl": {
               "callsPerMs": {
-                "ALIASED_LINE_WIDTH_RANGE": 12,
-                "DEPTH_BITS": 12.4,
-                "MAX_TEXTURE_SIZE": 5118.6,
-                "RED_BITS": 12.2,
-                "RENDERER": 3750.6,
-                "SAMPLES": 12.4,
-                "UNMASKED_RENDERER_WEBGL": 12
+                "ALIASED_LINE_WIDTH_RANGE": 3.8,
+                "DEPTH_BITS": 4,
+                "MAX_TEXTURE_SIZE": 1651,
+                "RED_BITS": 4,
+                "RENDERER": 1341.6,
+                "SAMPLES": 4,
+                "UNMASKED_RENDERER_WEBGL": 3.8
               },
               "extensionCount": 35,
               "pixelLocalStorage": false
             },
             "webgl2": {
               "callsPerMs": {
-                "ALIASED_LINE_WIDTH_RANGE": 12.2,
-                "DEPTH_BITS": 12.2,
-                "MAX_TEXTURE_SIZE": 4833.4,
-                "RED_BITS": 12.2,
-                "RENDERER": 3595.4,
-                "SAMPLES": 12.2,
-                "UNMASKED_RENDERER_WEBGL": 12
+                "ALIASED_LINE_WIDTH_RANGE": 6.6,
+                "DEPTH_BITS": 4.8,
+                "MAX_TEXTURE_SIZE": 4001,
+                "RED_BITS": 5,
+                "RENDERER": 3307.2,
+                "SAMPLES": 5.6,
+                "UNMASKED_RENDERER_WEBGL": 4.6
               },
               "extensionCount": 33,
               "pixelLocalStorage": true
@@ -24173,7 +24169,7 @@
             "connected": true,
             "connectionState": "connected",
             "iceConnectionState": "connected",
-            "ms": 6,
+            "ms": 12,
             "pair": {
               "local": [
                 "host",
