@@ -24,6 +24,12 @@
 # would make the preload scanner pick the 2x candidate while HTMLImageElement
 # picks 1x - a double fetch and a console warning that is its own tell.
 #
+# Both DPR seams return window.devicePixelRatio's own number - MediaValues via
+# the document, the document via LocalDOMWindow::devicePixelRatio() - rather
+# than recomputing it. Since 158 that getter (patch #14) scales the persona
+# ratio by the page zoom as stock Chrome does, so @media (resolution), srcset
+# and the DPR hint follow zoom with it and agree at every zoom level.
+#
 # Deliberately NOT patched: LocalFrame::DevicePixelRatio(). It additionally
 # converts IME bounds, autoscroll positions and highlight hit points between
 # CSS and device pixels; lying there puts input at half coordinates. The two
@@ -92,10 +98,10 @@ diff --git a/third_party/blink/renderer/core/css/media_values.cc b/third_party/b
  }
  
  float MediaValues::CalculateDevicePixelRatio(LocalFrame* frame) {
-+  // cuttle-stealth #54: the persona ratio, so @media (resolution) cannot
-+  // disagree with window.devicePixelRatio (patch #14). 0 means no persona.
-+  if (double dpr = cuttle::seed::DevicePixelRatio(); dpr != 0) {
-+    return static_cast<float>(dpr);
++  // cuttle-stealth #54: the document's ratio, which is window.devicePixelRatio
++  // (patch #14), so @media (resolution) agrees with it at every zoom level.
++  if (Document* document = frame->GetDocument()) {
++    return document->DevicePixelRatio();
 +  }
    return frame->DevicePixelRatio();
  }
@@ -133,30 +139,20 @@ diff --git a/third_party/blink/renderer/core/css/media_values.cc b/third_party/b
 diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
 --- a/third_party/blink/renderer/core/dom/document.cc
 +++ b/third_party/blink/renderer/core/dom/document.cc
-@@ -29,6 +29,8 @@
- 
- #include "third_party/blink/renderer/core/dom/document.h"
- 
-+#include "chrome/common/cuttle_seed.h"
-+
- #include <algorithm>
- #include <memory>
- #include <optional>
-@@ -9252,6 +9254,17 @@
+@@ -9252,7 +9252,15 @@
  }
  
  float Document::DevicePixelRatio() const {
+-  return GetFrame() ? GetFrame()->DevicePixelRatio() : 1.0;
 +  // cuttle-stealth #54: this ratio drives srcset and image-set() selection,
-+  // the DPR / Sec-CH-DPR client hints and the resource-width hint, so none of
-+  // them can disagree with window.devicePixelRatio (patch #14).
++  // the DPR / Sec-CH-DPR client hints and the resource-width hint, so it is
++  // window.devicePixelRatio's own number (patch #14), zoom included.
 +  //
 +  // Deliberately NOT applied to LocalFrame::DevicePixelRatio(), which also
 +  // converts IME bounds, autoscroll positions and highlight hit points
 +  // between CSS and device pixels - those must keep reading the real display
 +  // or input lands at half coordinates.
-+  if (double dpr = cuttle::seed::DevicePixelRatio(); dpr != 0) {
-+    return static_cast<float>(dpr);
-+  }
-   return GetFrame() ? GetFrame()->DevicePixelRatio() : 1.0;
++  return GetFrame() ? domWindow()->devicePixelRatio() : 1.0;
  }
  
+ bool Document::SetPseudoStateForTesting(Element& element,
