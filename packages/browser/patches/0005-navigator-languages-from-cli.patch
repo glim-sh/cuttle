@@ -18,10 +18,13 @@ diff --git a/third_party/blink/renderer/core/frame/navigator_language.cc b/third
  #include "services/network/public/cpp/features.h"
  #include "third_party/blink/renderer/core/probe/core_probes.h"
  #include "third_party/blink/renderer/platform/language.h"
-@@ -66,6 +70,18 @@
+@@ -66,6 +70,21 @@
  }
  
  void NavigatorLanguage::EnsureUpdatedLanguage() {
++  // cuttle-stealth #05: --fingerprint-locale overrides everything below.
++  // Emits the exact locale and its base ("en-US" -> ["en-US","en"]), matching
++  // real Chrome's navigator.languages shape.
 +  auto* cl = base::CommandLine::ForCurrentProcess();
 +  if (cl->HasSwitch(cuttle::switches::kFingerprintLocale)) {
 +    std::string loc = cl->GetSwitchValueASCII(
