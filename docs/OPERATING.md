@@ -753,7 +753,8 @@ For many isolated identities behind one endpoint - no CLI, no viewer - run the
 container directly with `--mode=pool` and select a seed per connection:
 
 ```bash
-docker run --rm -p 9222:9222 ghcr.io/glim-sh/cuttle:latest \
+docker run --rm -p 9222:9222 --sysctl 'net.ipv4.ip_local_port_range=49152 65535' \
+  ghcr.io/glim-sh/cuttle:latest \
   cuttle serve --headless=false --mode=pool --idle-timeout=600
 ```
 
@@ -800,13 +801,18 @@ The amd64 image runs native on any Linux server:
 ```bash
 docker run -d --restart unless-stopped --name cuttle \
   -p 127.0.0.1:9222:9222 --shm-size=2g \
+  --sysctl 'net.ipv4.ip_local_port_range=49152 65535' \
   -v cuttle-profile:/data -e CUTTLE_KEEP_PROFILE=1 \
   ghcr.io/glim-sh/cuttle:latest
 ```
 
 Bind CDP to `127.0.0.1` and reach it over an SSH tunnel
 (`ssh -L 9222:localhost:9222 user@server`) - the tunnel is the auth boundary, CDP
-has none of its own. `--shm-size=2g` avoids Chrome crashes under load. Add
+has none of its own. `--shm-size=2g` avoids Chrome crashes under load. The
+`--sysctl` gives the container the ephemeral port range Windows and macOS bind
+from (49152-65535): a page reads that port off every WebRTC candidate, and
+Linux's 32768-60999 is a tell (`cuttle up` and the Helm chart set it; docker
+refuses it under `--network host`). Add
 `-p 127.0.0.1:6080:6080 -e CUTTLE_VNC=1` for the viewer. The `ssh` backend
 automates exactly this from the CLI.
 

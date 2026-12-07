@@ -123,9 +123,11 @@ jobs:
           docker run -d --name cuttle \
             --add-host=host.docker.internal:host-gateway \
             -p 127.0.0.1:19222:9222 \
+            --sysctl 'net.ipv4.ip_local_port_range=49152 65535' \
             --shm-size=2g cuttle:ci cuttle serve --headless=false --mode=pool --fingerprint=smoke-default
           docker run -d --name cuttle-viewer -e CUTTLE_VNC=1 -e CUTTLE_KEEP_PROFILE=1 \
             -p 127.0.0.1:16080:6080 -p 127.0.0.1:19223:9222 \
+            --sysctl 'net.ipv4.ip_local_port_range=49152 65535' \
             --shm-size=2g cuttle:ci
           # Pool mode refuses an unseeded /json/version, so probe the daemon's
           # liveness endpoint, which costs no browser.

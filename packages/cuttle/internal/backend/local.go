@@ -25,6 +25,10 @@ const (
 	stopGrace        = "15" // > cuttle serve's 5s Chrome drain, so the clean exit completes
 	dockerRunSub     = "run"
 	dockerNameFlag   = "--name"
+	// portRangeSysctl matches the ephemeral range Windows and macOS bind from
+	// (IANA 49152-65535): a page reads the port off every WebRTC ICE candidate,
+	// and Linux's default 32768-60999 would give a desktop persona away.
+	portRangeSysctl = "--sysctl=net.ipv4.ip_local_port_range=49152 65535"
 	// runLabel marks a container with the `docker run` that created it, so a
 	// failed run removes its own container and never another's by that name.
 	runLabel = "cuttle.run"
@@ -434,6 +438,7 @@ func dockerRunArgs(name, runID string, cdpPort, vncPort int, opts StartOpts, ima
 		"--label", runLabel + "=" + runID,
 		"-p", loopbackHost + ":" + portStr(cdpPort) + ":" + containerCDPPort,
 		shmSize,
+		portRangeSysctl,
 		"-p", loopbackHost + ":" + portStr(vncPort) + ":" + containerVNCPort,
 		"-e", "CUTTLE_VNC=1",
 	}

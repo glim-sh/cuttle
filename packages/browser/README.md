@@ -246,6 +246,7 @@ it has no pip, so unpack the pure-python `websocket-client` wheel and mount it:
 ```bash
 repo=$(git rev-parse --show-toplevel)
 docker run --rm --platform linux/arm64 --shm-size=2g \
+  --sysctl 'net.ipv4.ip_local_port_range=49152 65535' \
   -v <extracted-build>:/opt/browser-new:ro -v <wheel-dir>:/pylibs:ro \
   -v "$repo/packages/browser/validate:/work/packages/browser/validate:ro" \
   -v "$repo/packages/browser/versions.env:/work/packages/browser/versions.env:ro" \

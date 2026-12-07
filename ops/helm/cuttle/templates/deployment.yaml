@@ -39,6 +39,13 @@ spec:
       # Service, which collides with --port and crashes the container on boot; the
       # daemon reads none of these vars, so turn them off entirely.
       enableServiceLinks: false
+      # Windows and macOS bind ephemeral ports from 49152-65535; a page reads the
+      # port off every WebRTC ICE candidate, so Linux's 32768-60999 would give the
+      # persona away. A Kubernetes "safe" sysctl: no kubelet allow-list needed.
+      securityContext:
+        sysctls:
+          - name: net.ipv4.ip_local_port_range
+            value: "49152 65535"
       nodeSelector:
         # Production is the amd64/Windows-persona build; pin hard so it never
         # schedules on arm. Merged after operator selectors so this wins.
