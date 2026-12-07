@@ -218,7 +218,16 @@ text, n = re.subn(
 )
 if n != 1 and f"GSUTIL_DEFAULT_PATH = {system_gsutil!r}" not in text:
     sys.exit("download_from_google_storage.py: GSUTIL_DEFAULT_PATH shape changed; cannot redirect gsutil")
-text = text.replace("cmd = [self.VPYTHON3, self.path]", "cmd = [self.path]")
+# The venv gsutil must run on its own shebang: any interpreter depot_tools puts in
+# front of it (vpython3 up to 156, its own sys.executable from 158) lacks gslib.
+direct = 0
+for old, new in (("cmd = [self.VPYTHON3, self.path]", "cmd = [self.path]"),
+                 ("return [sys.executable, self.path]", "return [self.path]"),
+                 ("return [self.VPYTHON3, self.path]", "return [self.path]")):
+    direct += text.count(old)
+    text = text.replace(old, new)
+if direct == 0 and "[self.path]" not in text:
+    sys.exit("download_from_google_storage.py: gsutil command shape changed; cannot run the venv gsutil directly")
 path.write_text(text)
 print(f"download_from_google_storage.py: GSUTIL_DEFAULT_PATH={system_gsutil}, direct_exec=True")
 PY
@@ -746,7 +755,6 @@ is_cfi = false
 symbol_level = 0
 blink_symbol_level = 0
 v8_symbol_level = 0
-enable_nacl = false
 enable_remoting = false
 proprietary_codecs = true
 ffmpeg_branding = "Chrome"
