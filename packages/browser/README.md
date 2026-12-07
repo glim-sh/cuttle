@@ -361,13 +361,15 @@ perturbs those pixels, and a detector comparing against a known-good render can
 see it. Real Chrome reports no lies. Patch 0055 keys that noise on the seed, so
 repeated reads and relaunches of one seed agree, toDataURL/toBlob/convertToBlob
 match, and a cleared canvas stays exact: the per-call re-roll it replaces was a
-draw-twice-and-compare tell of its own. On the macOS persona it also
-unpremultiplies accelerated readbacks on the CPU, as real Mac Chrome does, so a
-canvas's first getImageData or toDataURL matches the reads after its fallback to
-CPU raster. Real Windows Chrome rounds them apart, and so does that persona.
+draw-twice-and-compare tell of its own. Real Chrome on both platforms reads a
+canvas's first getImageData (and any toDataURL) before its fallback to CPU
+raster through the GPU, whose unpremultiply rounds a few .5 ties apart from the
+CPU's: Ganesh on Windows, and on Mac Graphite's float32 shader for reads of
+64x64 pixels or more. The Windows persona keeps the container's Ganesh path; on
+the macOS persona 0055 reproduces Graphite's conversion byte for byte.
 The noise is keyed on, and picks its pixels by, only alpha and the colour of
-fully opaque pixels - bytes that rounding cannot move - so there the first read
-differs from the rest by the rounding alone (a few translucent bytes, each off
+fully opaque pixels - bytes that rounding cannot move - so on both personas the
+first read differs from the rest by the rounding alone (a few translucent bytes, each off
 by 1), not by a second noise pattern. A channel near 255 is pushed down, never
 wrapped to near black.
 
