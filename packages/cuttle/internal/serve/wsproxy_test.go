@@ -397,7 +397,7 @@ func TestSwallowInjected(t *testing.T) {
 
 // The per-page focus pin keys off Target.attachedToTarget, so a background tab
 // keeps compositing and a driver's rAF-based actionability wait cannot hang.
-func TestAttachedPagePins(t *testing.T) {
+func TestAttachedPagePin(t *testing.T) {
 	t.Parallel()
 
 	attached := func(targetType, sessionID string) []byte {
@@ -416,7 +416,7 @@ func TestAttachedPagePins(t *testing.T) {
 		t.Parallel()
 		for _, tt := range []string{"service_worker", "worker", "browser"} {
 			if got := attachedPageSession(attached(tt, "S1")); got != "" {
-				t.Errorf("%s: the pins are page-only, got %q", tt, got)
+				t.Errorf("%s: the pin is page-only, got %q", tt, got)
 			}
 		}
 	})
@@ -431,7 +431,7 @@ func TestAttachedPagePins(t *testing.T) {
 	t.Run("unrelated frame skipped", func(t *testing.T) {
 		t.Parallel()
 		if got := attachedPageSession([]byte(`{"id":7,"result":{}}`)); got != "" {
-			t.Errorf("only attachedToTarget triggers the pins, got %q", got)
+			t.Errorf("only attachedToTarget triggers the pin, got %q", got)
 		}
 	})
 
@@ -697,7 +697,7 @@ func TestPinGateHoldsNavigateUntilPinAnswered(t *testing.T) {
 	}
 }
 
-// TestPinGateExpires: a gate whose pins never answer (the tab closed or crashed
+// TestPinGateExpires: a gate whose pin never answers (the tab closed or crashed
 // inside the window) must not stay armed - every later frame would pay its decode.
 func TestPinGateExpires(t *testing.T) {
 	t.Parallel()
