@@ -39,7 +39,7 @@ type secretHarness struct {
 	probeCtx []any
 	// withholdSetup leaves one isolated-world setup call unanswered, which is what
 	// a target with no Page domain (or a detached one) looks like: the call is
-	// sent and nothing ever comes back. "*" withholds both.
+	// sent and nothing ever comes back. "*" withholds them all.
 	withholdSetup string
 	// withholdSetupAfter stops answering world-build calls once this many have been
 	// answered, so a REBUILD fails while the first build succeeded.
@@ -91,7 +91,7 @@ func newSecretHarness(t *testing.T, store *secretStore, enabled bool) *secretHar
 		nextID:       humanizeIDBase,
 		pending:      map[int64]struct{}{},
 		waiters:      map[int64]chan []byte{},
-		worlds:       map[string]int64{},
+		worlds:       map[string]probeWorld{},
 	}
 	hs.h.cdpSend = func(_ websocket.MessageType, data []byte) error {
 		var m map[string]any
@@ -101,7 +101,7 @@ func newSecretHarness(t *testing.T, store *secretStore, enabled bool) *secretHar
 		}
 		hs.injected = append(hs.injected, m)
 		hs.answerSetup(m)
-		if m["method"] == "Runtime.evaluate" {
+		if m["method"] == "Runtime.evaluate" && !isMarkPlant(m) {
 			hs.answerProbe(m)
 		}
 		if m["method"] == methodInsertText && !hs.withholdCommit {
@@ -124,9 +124,9 @@ func newSecretHarness(t *testing.T, store *secretStore, enabled bool) *secretHar
 	return hs
 }
 
-// answerSetup answers the two calls that build a session's isolated world, so a
-// probe costs one round-trip in a test the way it does against a live browser.
-// The secret path refuses to probe at all without one.
+// answerSetup answers the three calls that build a session's isolated world and
+// plant its mark, so a probe costs one round-trip in a test the way it does
+// against a live browser. The secret path refuses to probe at all without one.
 func (hs *secretHarness) answerSetup(cmd map[string]any) {
 	var value any
 	method, _ := cmd["method"].(string)
@@ -142,6 +142,11 @@ func (hs *secretHarness) answerSetup(cmd map[string]any) {
 		value = map[string]any{"frameTree": map[string]any{"frame": map[string]any{"id": "F"}}}
 	case "Page.createIsolatedWorld":
 		value = map[string]any{"executionContextId": 1}
+	case "Runtime.evaluate":
+		if !isMarkPlant(cmd) {
+			return
+		}
+		value = map[string]any{}
 	default:
 		return
 	}
@@ -878,6 +883,7 @@ func TestWorldSetupCostIsPaidOncePerSession(t *testing.T) {
 	for name, withhold := range map[string]string{
 		"no Page domain at all":     "Page.getFrameTree",
 		"world creation unanswered": "Page.createIsolatedWorld",
+		"world mark unanswered":     "Runtime.evaluate",
 	} {
 		t.Run(name, func(t *testing.T) {
 			hs := newSecretHarness(t, storeWith(t, "GH_PASS", "hunter2", sourceStdin), true)
@@ -1013,7 +1019,7 @@ func TestRetiredWorldRefusesRatherThanAskingThePage(t *testing.T) {
 	hs := newSecretHarness(t, storeWith(t, "GH_PASS", "hunter2", sourceStdin), true)
 	hs.preflight = passwordInput()
 	hs.failProbes = 1         // the world went with the document
-	hs.withholdSetupAfter = 2 // ... and the rebuild never completes
+	hs.withholdSetupAfter = 3 // ... and the rebuild never completes
 
 	if _, done := hs.fill(t, "{{cuttle:GH_PASS}}"); !done {
 		t.Fatal("the fill must be handled, not forwarded")

@@ -4,7 +4,12 @@ import (
 	"encoding/json"
 	"math"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -194,6 +199,43 @@ func TestSetButtonForce(t *testing.T) {
 		setButtonForce(c.params)
 		if got := c.params["force"]; got != c.want {
 			t.Errorf("%v: force %v, want %v", c.params, got, c.want)
+		}
+	}
+}
+
+// TestBenchMirrorsHumanizerTiming: benches/detect.py replays the humanizer's
+// move, click and typing timing from literals when it launches Chrome itself.
+// Each must still equal the constant it copies, or the bench measures input
+// production no longer sends.
+func TestBenchMirrorsHumanizerTiming(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "..", "..", "browser", "benches", "detect.py"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []struct {
+		shape string // detect.py's expression, # for each mirrored number
+		want  []float64
+	}{
+		{"(# + # * math.log2(dist / # + 1)) * random.lognormvariate(0, #)", []float64{fittsA, fittsB, fittsW, moveDurSigma}},
+		{"round(mt * 1000 / #), #), #)", []float64{moveStepMs, moveMinSteps, moveMaxSteps}},
+		{"random.gauss(0, # * dist)", []float64{ctrlPerpFrac}},
+		{"mt / steps * random.lognormvariate(0, #)", []float64{moveDtSigma}},
+		{"time.sleep(# * random.lognormvariate(0, #))", []float64{prePressMs / 1000, prePressSigma}},
+		{"time.sleep(# * random.lognormvariate(0, #))", []float64{clickHoldMs / 1000, clickHoldSigma}},
+		{"time.sleep(# * random.lognormvariate(0, #))", []float64{interKeyBaseMs / 1000, keyDtSigma}},
+		{"time.sleep(# * random.lognormvariate(0, #))", []float64{keyHoldBaseMs / 1000, keyHoldSigma}},
+	} {
+		re := regexp.MustCompile(strings.ReplaceAll(regexp.QuoteMeta(m.shape), "#", `([0-9.]+)`))
+		mirrored := slices.ContainsFunc(re.FindAllStringSubmatch(string(src), -1), func(g []string) bool {
+			for i, num := range g[1:] {
+				if v, perr := strconv.ParseFloat(num, 64); perr != nil || v != m.want[i] {
+					return false
+				}
+			}
+			return true
+		})
+		if !mirrored {
+			t.Errorf("detect.py has no %q carrying %v", m.shape, m.want)
 		}
 	}
 }

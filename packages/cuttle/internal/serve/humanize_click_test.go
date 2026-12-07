@@ -24,27 +24,46 @@ import (
 // centredBoxExpr ({left,top,width,height}) and hitFn its aimHitExpr ({i}) for the
 // candidate points pts. A nil response value makes query() fail open. call is the
 // 0-indexed occurrence. frames, when set, replaces the driver's default
-// press+release. The fake builds an isolated world unless noWorld is set.
+// press+release. The fake builds an isolated world unless noWorld is set; with
+// unmarked, the first world's id comes to name a context without its mark.
 type clickHarness struct {
-	probeFn func(call int) map[string]any
-	pollFn  func(call int) map[string]any
-	boxFn   func(call int) map[string]any
-	hitFn   func(call int, pts [][2]float64) map[string]any
-	frames  []string
-	noWorld bool
+	probeFn  func(call int) map[string]any
+	pollFn   func(call int) map[string]any
+	boxFn    func(call int) map[string]any
+	hitFn    func(call int, pts [][2]float64) map[string]any
+	frames   []string
+	noWorld  bool
+	unmarked bool
 
-	mu         sync.Mutex
-	mouse      []map[string]any
-	probeCalls int
-	pollCalls  int
-	boxCalls   int
-	hitCalls   int
-	mainAims   int // aim probes sent without a contextId, i.e. into the page's main world
+	mu           sync.Mutex
+	mouse        []map[string]any
+	probeCalls   int
+	pollCalls    int
+	boxCalls     int
+	hitCalls     int
+	mainAims     int // aim probes sent without a contextId, i.e. into the page's main world
+	worldBuilds  int
+	staleAnswers int // probes the unmarked world answered stale
+	unguarded    int // probes sent into a world without the mark check
 }
 
 // harnessWorld is the execution context the fake browser hands out for the
-// probes' isolated world.
+// probes' first isolated world; each rebuild gets the next id.
 const harnessWorld = 7.0
+
+// guardJS is what every probe sent into a world carries: the mark check's
+// answer when the context does not hold the mark.
+const guardJS = "?{stale:true}:"
+
+// isMarkPlant reports whether cmd is createWorld planting the world's mark: an
+// evaluate in the world that, unlike every probe, carries no mark check.
+func isMarkPlant(cmd map[string]any) bool {
+	params, _ := cmd["params"].(map[string]any)
+	expr, _ := params["expression"].(string)
+	_, isolated := params["contextId"]
+	return cmd["method"] == "Runtime.evaluate" && isolated &&
+		strings.HasPrefix(expr, "globalThis[") && !strings.Contains(expr, guardJS)
+}
 
 // targetBox is the harness's default element: its centre is the driver's target
 // (125,220), as Playwright's click() aims.
@@ -150,10 +169,21 @@ func (h *clickHarness) run(t *testing.T) {
 			case "Runtime.evaluate":
 				params, _ := m["params"].(map[string]any)
 				expr, _ := params["expression"].(string)
-				_, isolated := params["contextId"]
+				ctxID, isolated := params["contextId"]
+				guarded := strings.Contains(expr, guardJS)
+				plant := isMarkPlant(m)
 				var val map[string]any
 				h.mu.Lock()
+				if isolated && !guarded && !plant {
+					h.unguarded++
+				}
 				switch {
+				case plant:
+					h.mu.Unlock()
+				case h.unmarked && guarded && ctxID == harnessWorld: // no mark here: the check answers
+					h.staleAnswers++
+					h.mu.Unlock()
+					val = map[string]any{"stale": true}
 				case strings.Contains(expr, "tattr"): // probeExpr (settle gate)
 					call := h.probeCalls
 					h.probeCalls++
@@ -189,7 +219,10 @@ func (h *clickHarness) run(t *testing.T) {
 					result = map[string]any{"frameTree": map[string]any{"frame": map[string]any{"id": "F1"}}}
 				}
 			case "Page.createIsolatedWorld":
-				result = map[string]any{"executionContextId": harnessWorld}
+				h.mu.Lock()
+				result = map[string]any{"executionContextId": harnessWorld + float64(h.worldBuilds)}
+				h.worldBuilds++
+				h.mu.Unlock()
 			case "Input.dispatchMouseEvent":
 				if p, _ := m["params"].(map[string]any); p != nil {
 					h.mu.Lock()
@@ -263,15 +296,19 @@ func (h *clickHarness) run(t *testing.T) {
 	}
 }
 
-// assertOffCentre fails unless (x,y) lies inside targetBox, off its edges, and
-// more than 1px from its centre (125,220), where a detector flags the click.
-func assertOffCentre(t *testing.T, what string, x, y float64) {
+// assertOffCentre fails unless the press at (x,y) lies inside targetBox, the
+// aim's inset off its edges, and more than 1px from its centre, where a
+// detector flags the click.
+func assertOffCentre(t *testing.T, x, y float64) {
 	t.Helper()
-	if x < 100 || x > 150 || y < 200 || y > 240 {
-		t.Fatalf("%s at (%v,%v), outside the target box 100..150 x 200..240", what, x, y)
+	left, top := targetBox["left"].(float64), targetBox["top"].(float64)
+	w, h := targetBox["width"].(float64), targetBox["height"].(float64)
+	ix, iy := math.Min(aimInsetPx, w/4), math.Min(aimInsetPx, h/4)
+	if x < left+ix || x > left+w-ix || y < top+iy || y > top+h-iy {
+		t.Fatalf("press at (%v,%v), outside the target box %v less its %vx%v inset", x, y, targetBox, ix, iy)
 	}
-	if math.Abs(x-125) <= 1 && math.Abs(y-220) <= 1 {
-		t.Fatalf("%s at (%v,%v), within 1px of the target's centre", what, x, y)
+	if math.Abs(x-(left+w/2)) <= 1 && math.Abs(y-(top+h/2)) <= 1 {
+		t.Fatalf("press at (%v,%v), within 1px of the target's centre", x, y)
 	}
 }
 
@@ -291,7 +328,7 @@ func TestHumanizePressesOffCentre(t *testing.T) {
 	}
 	px, _ := presses[0]["x"].(float64)
 	py, _ := presses[0]["y"].(float64)
-	assertOffCentre(t, "press", px, py)
+	assertOffCentre(t, px, py)
 	if presses[0]["clickCount"].(float64) != 1 || presses[0]["button"] != "left" {
 		t.Fatalf("press lost button/clickCount: %v", presses[0])
 	}
@@ -326,7 +363,7 @@ func TestHumanizeMoveThenPressKeepsAim(t *testing.T) {
 	if last["x"] != press["x"] || last["y"] != press["y"] {
 		t.Fatalf("press at (%v,%v) but the approach ended at (%v,%v)", press["x"], press["y"], last["x"], last["y"])
 	}
-	assertOffCentre(t, "press", press["x"].(float64), press["y"].(float64))
+	assertOffCentre(t, press["x"].(float64), press["y"].(float64))
 	h.mu.Lock()
 	aims := h.boxCalls
 	h.mu.Unlock()
@@ -384,6 +421,27 @@ func TestHumanizeDragIsExactAndPressured(t *testing.T) {
 	}
 	if r := h.mouseOfType("mouseReleased"); r[0]["force"] != nil {
 		t.Fatalf("release force %v, want none", r[0]["force"])
+	}
+}
+
+// TestHumanizeHeldMoveBackReturnsToPress: a held move away from an aimed press
+// and back to its driver point ends where the press landed, so the release
+// there comes up at a point the pointer really reached.
+func TestHumanizeHeldMoveBackReturnsToPress(t *testing.T) {
+	away := `{"id":4,"method":"Input.dispatchMouseEvent","params":{"type":"mouseMoved","x":300,"y":260,"buttons":1}}`
+	back := `{"id":5,"method":"Input.dispatchMouseEvent","params":{"type":"mouseMoved","x":125,"y":220,"buttons":1}}`
+	h := &clickHarness{frames: []string{driverPress, away, back, driverRelease}}
+	h.run(t)
+
+	px, py := h.pressAt(t)
+	assertOffCentre(t, px, py)
+	moves := h.mouseOfType("mouseMoved")
+	if end := moves[len(moves)-1]; end["x"] != px || end["y"] != py {
+		t.Fatalf("held move back ended at (%v,%v), want the press point (%v,%v)", end["x"], end["y"], px, py)
+	}
+	releases := h.mouseOfType("mouseReleased")
+	if len(releases) != 1 || releases[0]["x"] != px || releases[0]["y"] != py {
+		t.Fatalf("release %v, want one at the press point (%v,%v)", releases, px, py)
 	}
 }
 
@@ -510,6 +568,33 @@ func TestHumanizeAimNeedsIsolatedWorld(t *testing.T) {
 	}
 }
 
+// TestHumanizeDropsWorldWithoutMark: the cached world's id comes to name a
+// context without the world's mark, as a page's main world can after a
+// cross-process navigation the humanizer never saw. Every probe there answers
+// stale instead of running, so the move aimed there goes to the driver's exact
+// point and the world is dropped; the press then aims in a rebuilt one.
+func TestHumanizeDropsWorldWithoutMark(t *testing.T) {
+	h := &clickHarness{unmarked: true, frames: []string{driverMove, driverPress, driverRelease}}
+	h.run(t)
+
+	px, py := h.pressAt(t)
+	assertOffCentre(t, px, py)
+	h.mu.Lock()
+	mouse := slices.Clone(h.mouse)
+	builds, stale, unguarded := h.worldBuilds, h.staleAnswers, h.unguarded
+	h.mu.Unlock()
+	if stale == 0 || unguarded != 0 {
+		t.Fatalf("%d probes answered stale and %d ran unchecked, want some and none", stale, unguarded)
+	}
+	if builds != 2 {
+		t.Fatalf("world built %d times, want 2: dropped on the stale answer, then rebuilt", builds)
+	}
+	pressAt := slices.IndexFunc(mouse, func(m map[string]any) bool { return m["type"] == "mousePressed" })
+	if !slices.ContainsFunc(mouse[:pressAt], func(m map[string]any) bool { return m["x"] == 125.0 && m["y"] == 220.0 }) {
+		t.Fatalf("the move never reached the driver's exact (125,220): %v", mouse[:pressAt])
+	}
+}
+
 // TestHumanizeAimRejectsUncentredBox: a box whose centre is not the driver's
 // point is not the target, so the press stays exact rather than aimed around it.
 func TestHumanizeAimRejectsUncentredBox(t *testing.T) {
@@ -549,40 +634,33 @@ func TestHumanizeAimKeepsAimWhenRecheckUnanswered(t *testing.T) {
 	if last["x"] != press["x"] || last["y"] != press["y"] {
 		t.Fatalf("press at (%v,%v) but the approach ended at (%v,%v)", press["x"], press["y"], last["x"], last["y"])
 	}
-	assertOffCentre(t, "press", press["x"].(float64), press["y"].(float64))
+	assertOffCentre(t, press["x"].(float64), press["y"].(float64))
 	if boxes != 1 {
 		t.Fatalf("aimed %d times, want once (an unanswered re-check keeps the aim)", boxes)
 	}
 }
 
 // TestHumanizeAimAvoidsNestedControl: the target is a list row centred on the
-// driver's point with a "Remove" button nested 20-40px right of centre. The page
-// answers like aimHitExpr does - a point over the button hits a different
-// interactive element than the centre - and the press never lands on the button.
+// driver's point with a "Remove" button nested in it. The page answers like
+// aimHitExpr does when the wide draw lands on the button - a different
+// interactive element than the centre - and the press takes the tight draw.
 func TestHumanizeAimAvoidsNestedControl(t *testing.T) {
-	onButton := func(p [2]float64) bool { return p[0] >= 145 && p[0] <= 165 && p[1] >= 210 && p[1] <= 230 }
-	var offered atomic.Int32
+	var tight atomic.Pointer[[2]float64]
 	h := &clickHarness{
 		boxFn: func(int) map[string]any {
 			return map[string]any{"left": 0.0, "top": 200.0, "width": 250.0, "height": 40.0}
 		},
 		hitFn: func(_ int, pts [][2]float64) map[string]any {
-			for i, p := range pts {
-				if !onButton(p) {
-					return map[string]any{"i": float64(i)}
-				}
-				offered.Add(1)
-			}
-			return map[string]any{"i": -1.0}
+			tight.Store(&pts[1])
+			return map[string]any{"i": 1.0}
 		},
 	}
 	h.run(t)
-	px, py := h.pressAt(t)
-	if onButton([2]float64{px, py}) {
-		t.Fatalf("press at (%v,%v) landed on the nested button", px, py)
+	want := tight.Load()
+	if want == nil {
+		t.Fatal("the press offered no aim draws")
 	}
-	if px < 0 || px > 250 || py < 200 || py > 240 {
-		t.Fatalf("press at (%v,%v), outside the row", px, py)
+	if px, py := h.pressAt(t); px != want[0] || py != want[1] {
+		t.Fatalf("press at (%v,%v), want the tight draw %v", px, py, *want)
 	}
-	t.Logf("aim draws offered on the button: %d", offered.Load())
 }

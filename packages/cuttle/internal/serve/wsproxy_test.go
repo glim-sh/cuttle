@@ -324,7 +324,7 @@ func TestBlockBrowserTeardown(t *testing.T) {
 func TestInvalidateWorld(t *testing.T) {
 	newH := func() *humanizer {
 		h := newHumanizer(context.Background(), true, nil, "", nil, nil)
-		h.worlds["S1"] = 99
+		h.worlds["S1"] = probeWorld{id: 99}
 		return h
 	}
 

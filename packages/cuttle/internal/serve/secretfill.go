@@ -109,7 +109,7 @@ func (h *humanizer) handleSecretMsg(msg map[string]any) ([]byte, bool) {
 	case methodSendMessageToTarget:
 		return h.refuseTunneled(msg, sid, asString(params["message"]))
 	case "Runtime.evaluate":
-		return h.refuseSentinelOn(msg, sid, asString(params["expression"]),
+		return h.refuseSentinelOn(msg, sid, asString(params[cdpExpr]),
 			"a cuttle secret can only be typed, not evaluated - fill the field with the sentinel instead")
 	case "Runtime.callFunctionOn":
 		// Script text only. Playwright's own fill sends the value as a bare
@@ -582,10 +582,10 @@ func (h *humanizer) preflight(sid string, deadline time.Time) (fillTarget, bool)
 // arguments at all, which is what keeps a secret out of script text.
 func (h *humanizer) probe(sid, expr string, deadline time.Time) (map[string]any, bool) {
 	// The world build draws on the SAME deadline as the evaluate. Leaving it on
-	// its own clock is what made the budget stop being one: two setup calls at
+	// its own clock is what made the budget stop being one: the setup calls at
 	// worldTimeout each sat outside the fill's ceiling entirely.
 	world := h.isolatedWorldWithin(sid, budgetFor(deadline, secretWorldTimeout))
-	if world == 0 {
+	if world.id == 0 {
 		return nil, false
 	}
 	// Evaluated in THAT world id. queryWithin resolves the world a second time and,

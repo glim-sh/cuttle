@@ -822,7 +822,6 @@
         "--test-type",
         "--fingerprint=55555",
         "--fingerprint-platform=windows",
-        "--lang=de-DE",
         "--fingerprint-locale=de-DE"
       ]
     },
@@ -839,7 +838,6 @@
       "output": [
         "--foo=bar",
         "--fingerprint-timezone=UTC",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -956,7 +954,6 @@
         "--fingerprint=55555",
         "--fingerprint-platform=windows",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -972,7 +969,6 @@
         "--fingerprint=55555",
         "--fingerprint-platform=windows",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1018,7 +1014,6 @@
         "--fingerprint-platform=windows",
         "--proxy-server=http://proxy.example:8080",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1036,7 +1031,6 @@
         "--proxy-server=http://proxy.example:8080",
         "--fingerprint-webrtc-ip=203.0.113.7",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1082,7 +1076,6 @@
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://proxy.example:1080",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1100,7 +1093,6 @@
         "--proxy-server=socks5://proxy.example:1080",
         "--fingerprint-webrtc-ip=203.0.113.7",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1146,7 +1138,6 @@
         "--fingerprint-platform=windows",
         "--proxy-server=http://proxy.example:8080",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1164,7 +1155,6 @@
         "--proxy-server=http://proxy.example:8080",
         "--fingerprint-webrtc-ip=203.0.113.7",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1210,7 +1200,6 @@
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://user:p%40ss@proxy.example:1080",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1228,7 +1217,6 @@
         "--proxy-server=socks5://user:p%40ss@proxy.example:1080",
         "--fingerprint-webrtc-ip=203.0.113.7",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1274,7 +1262,6 @@
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://user:p%40ss%3Dword@proxy.example:1080",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1292,7 +1279,6 @@
         "--proxy-server=socks5://user:p%40ss%3Dword@proxy.example:1080",
         "--fingerprint-webrtc-ip=203.0.113.7",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1334,7 +1320,6 @@
         "--fingerprint=12345",
         "--fingerprint-platform=windows",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1350,7 +1335,6 @@
         "--fingerprint=12345",
         "--fingerprint-platform=windows",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1396,7 +1380,6 @@
         "--fingerprint-platform=windows",
         "--proxy-server=http://proxy.example:8080",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1414,7 +1397,6 @@
         "--proxy-server=http://proxy.example:8080",
         "--fingerprint-webrtc-ip=203.0.113.7",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1460,7 +1442,6 @@
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://proxy.example:1080",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1478,7 +1459,6 @@
         "--proxy-server=socks5://proxy.example:1080",
         "--fingerprint-webrtc-ip=203.0.113.7",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1524,7 +1504,6 @@
         "--fingerprint-platform=windows",
         "--proxy-server=http://proxy.example:8080",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1542,7 +1521,6 @@
         "--proxy-server=http://proxy.example:8080",
         "--fingerprint-webrtc-ip=203.0.113.7",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1588,7 +1566,6 @@
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://user:p%40ss@proxy.example:1080",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1606,7 +1583,6 @@
         "--proxy-server=socks5://user:p%40ss@proxy.example:1080",
         "--fingerprint-webrtc-ip=203.0.113.7",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1652,7 +1628,6 @@
         "--fingerprint-platform=windows",
         "--proxy-server=socks5://user:p%40ss%3Dword@proxy.example:1080",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     },
@@ -1670,7 +1645,6 @@
         "--proxy-server=socks5://user:p%40ss%3Dword@proxy.example:1080",
         "--fingerprint-webrtc-ip=203.0.113.7",
         "--fingerprint-timezone=America/New_York",
-        "--lang=en-US",
         "--fingerprint-locale=en-US"
       ]
     }
