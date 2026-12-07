@@ -14,7 +14,9 @@
 # glibc, which differs from real Windows on 10 and from real macOS on 11 of the
 # 101 distinct inputs we probed. With a persona active, tanh returns the real
 # Chrome bits for those inputs and the host result for every other input. No
-# vendor libm code is ported or copied.
+# vendor libm code is ported or copied. Both real libms answered all 9 probed
+# negation pairs with the exact negated result, so the table holds |x| and
+# tanh copies the sign, which also covers the negations we did not probe.
 #
 # Provenance: our own measurements of Google Chrome 158.0.8127.108 on
 # 2026-12-07, on Windows 11 x64 and on macOS 27.3 arm64, against our 156
@@ -49,16 +51,18 @@ diff --git a/v8/src/base/ieee754.h b/v8/src/base/ieee754.h
 diff --git a/v8/src/base/ieee754.cc b/v8/src/base/ieee754.cc
 --- a/v8/src/base/ieee754.cc
 +++ b/v8/src/base/ieee754.cc
-@@ -358,8 +358,51 @@
+@@ -358,7 +358,51 @@
  #undef SET_HIGH_WORD
  #undef SET_LOW_WORD
  
 -double tanh(double x) { return std::tanh(x); }
 +namespace {
- 
++
 +// cuttle-stealth #71: Math.tanh of real Chrome 158.0.8127.108 on Windows 11
 +// x64 and on macOS 27.3 arm64, measured by us on 2026-12-07, for every probed
 +// input where either OS's libm differs from glibc. Input, Windows, macOS bits.
++// Both libms answered every probed negation with the exact negated result,
++// so rows hold |x| and tanh copies the sign.
 +struct PersonaTanh {
 +  uint64_t input;
 +  uint64_t windows;
@@ -72,9 +76,6 @@ diff --git a/v8/src/base/ieee754.cc b/v8/src/base/ieee754.cc
 +    {0x3fdbcb7b1526e50e, 0x3fda2b7bbb81f03f, 0x3fda2b7bbb81f03f},  // LOG10E
 +    {0x3ff6a09e667f3bcd, 0x3fec6da78ea7f7dc, 0x3fec6da78ea7f7db},  // SQRT2
 +    {0x3fefae147ae147ae, 0x3fe83c4fe9b770e1, 0x3fe83c4fe9b770e1},  // 0.99
-+    {0xbfe6666666666666, 0xbfe356fb17af2e91, 0xbfe356fb17af2e91},  // -0.7
-+    {0xbfe999999999999a, 0xbfe53fca0a748a40, 0xbfe53fca0a748a41},  // -0.8
-+    {0xbfbf7ced916872b0, 0xbfbf5485708226a1, 0xbfbf5485708226a1},  // -0.123
 +    {0x3f1a36e2eb1c432d, 0x3f1a36e2e9a4f662, 0x3f1a36e2e9a4f662},  // 0.0001
 +    {0x3ff000001ad7f29b, 0x3fe85efacba108d2, 0x3fe85efacba108d1},  // 1.0000001
 +};
@@ -87,21 +88,22 @@ diff --git a/v8/src/base/ieee754.cc b/v8/src/base/ieee754.cc
 +
 +double tanh(double x) {
 +  if (g_tanh_persona != TanhPersona::kHost) {
++    constexpr uint64_t kSignBit = uint64_t{1} << 63;
 +    const uint64_t bits = base::bit_cast<uint64_t>(x);
 +    for (const PersonaTanh& entry : kPersonaTanh) {
-+      if (entry.input == bits) {
-+        return base::bit_cast<double>(g_tanh_persona == TanhPersona::kWindows
-+                                          ? entry.windows
-+                                          : entry.macos);
++      if (entry.input == (bits & ~kSignBit)) {
++        const uint64_t result = g_tanh_persona == TanhPersona::kWindows
++                                    ? entry.windows
++                                    : entry.macos;
++        return base::bit_cast<double>(result | (bits & kSignBit));
 +      }
 +    }
 +  }
 +  return std::tanh(x);
 +}
-+
+ 
  }  // namespace ieee754
  }  // namespace base
- }  // namespace v8
 diff --git a/v8/src/flags/flag-definitions.h b/v8/src/flags/flag-definitions.h
 --- a/v8/src/flags/flag-definitions.h
 +++ b/v8/src/flags/flag-definitions.h

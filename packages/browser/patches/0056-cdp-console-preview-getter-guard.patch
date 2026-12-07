@@ -3,6 +3,7 @@
 # Source: chromium 158.0.8127.107 (ungoogled-chromium applied)
 #   v8/src/inspector/value-mirror.cc
 #   v8/src/inspector/injected-script.cc
+#   v8/src/inspector/v8-console-message.cc
 #
 # Authored for cuttle (issue #50). The paths are inside v8/, a nested git repo
 # (a gitlink of build/src); `git apply` run from build/src handles them,
@@ -45,6 +46,9 @@
 #      check (DevTools eager evaluation) such a description has no (n) count.
 #   5. console.table's columns array was read with Get after the message text
 #      had already read it, firing index getters twice.
+#   6. console.table(obj, "col") built its one-column array with Set, which ran
+#      a page setter on Array.prototype[0] once per Runtime session (0 with no
+#      debugger). It now defines the element with CreateDataProperty.
 #
 # Deliberately NOT changed: driver-initiated reads (Runtime.getProperties,
 # returnByValue, deep serialization, calling a native getter mirror) - the
@@ -335,3 +339,17 @@ diff --git a/v8/src/inspector/value-mirror.cc b/v8/src/inspector/value-mirror.cc
              .ToLocal(&lengthValue)) {
        if (lengthValue->IsInt32()) {
          return std::make_unique<ObjectMirror>(
+diff --git a/v8/src/inspector/v8-console-message.cc b/v8/src/inspector/v8-console-message.cc
+--- a/v8/src/inspector/v8-console-message.cc
++++ b/v8/src/inspector/v8-console-message.cc
+@@ -297,7 +297,9 @@
+       } else if (secondArgument->IsString()) {
+         v8::TryCatch tryCatch(isolate);
+         v8::Local<v8::Array> array = v8::Array::New(isolate);
+-        if (array->Set(context, 0, secondArgument).IsJust()) {
++        // cuttle-stealth #56: define the element, as Set would run a page
++        // setter on Array.prototype[0] only while a Runtime session wraps it.
++        if (array->CreateDataProperty(context, 0, secondArgument).IsJust()) {
+           columns = array;
+         }
+         if (tryCatch.HasTerminated()) return nullptr;

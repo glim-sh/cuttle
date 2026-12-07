@@ -7,12 +7,12 @@
 # tabs alone.
 #
 # Every count must equal a browser with no debugger attached. Unpatched, each
-# Runtime-enabled session adds one read to every count.
+# Runtime-enabled session adds one getter read or setter call to every count.
 #
 # Usage: cdp-getter-probe.sh [cuttle flags, e.g. --name <instance>]
 set -euo pipefail
 
-want='{"page":{"errorName":1,"regexpFlag":1,"tableColumn":1,"nodeListLength":0},"worker":{"errorName":1,"regexpFlag":1,"tableColumn":1}}'
+want='{"page":{"errorName":1,"regexpFlag":1,"tableColumn":1,"tableColumnSetter":0,"nodeListLength":0},"worker":{"errorName":1,"regexpFlag":1,"tableColumn":1,"tableColumnSetter":0}}'
 
 # The probe body is smoke.py's CDP_GETTER_PROBE, cut out by its delimiters.
 probe=$(sed -n '/^CDP_GETTER_PROBE = r"""/,/^}"""$/p' "$(dirname "$0")/smoke.py" \

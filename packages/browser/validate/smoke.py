@@ -922,8 +922,9 @@ def webrtc_checks(profile_args: list[str]) -> None:
 # page getter fired around one console call; with Runtime enabled - on the page
 # and, through auto-attach, in a worker, the way playwright attaches - every
 # count must equal the debugger-free run. Real Chrome reads errorName 1,
-# regexpFlag 1, tableColumn 1, nodeListLength 0; unpatched, each Runtime-enabled
-# session adds one more (errorName also +1 for formatting the stack).
+# regexpFlag 1, tableColumn 1, tableColumnSetter 0, nodeListLength 0; unpatched,
+# each Runtime-enabled session adds one more (errorName also +1 for formatting
+# the stack).
 # benches/probes.py has the same probe; the build container mounts only validate/,
 # and TestCDPGetterProbeMatchesBench keeps the two copies equal.
 # cdp-getter-probe.sh cuts this block out by its delimiters, so keep them as is.
@@ -941,11 +942,21 @@ CDP_GETTER_PROBE = r"""async () => {
       }
       return n;
     };
+    const writes = (target, key, run) => {
+      const saved = Object.getOwnPropertyDescriptor(target, key);
+      let n = 0;
+      Object.defineProperty(target, key, {configurable: true, set() { n++; }});
+      try { run(); } finally {
+        if (saved) Object.defineProperty(target, key, saved); else delete target[key];
+      }
+      return n;
+    };
     const columns = [];
     const out = {
       errorName: reads(Error.prototype, "name", () => console.debug(new Error(""))),
       regexpFlag: reads(RegExp.prototype, "global", () => console.debug(/x/g)),
       tableColumn: reads(columns, 0, () => console.table([{a: 1}], columns)),
+      tableColumnSetter: writes(Array.prototype, 0, () => console.table({}, "x")),
     };
     if (typeof NodeList !== "undefined") {
       out.nodeListLength = reads(NodeList.prototype, "length",

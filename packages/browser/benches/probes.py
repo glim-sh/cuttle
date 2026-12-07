@@ -212,9 +212,10 @@ PROBES["webrtc"] = r"""async () => {
 }"""
 
 # issue #50, patch 0056. Each count is how often a page getter fired around one
-# console call, on the page and in a worker. Real Chrome with no debugger reads
-# errorName 1, regexpFlag 1, tableColumn 1, nodeListLength 0; with Runtime
-# enabled, unpatched V8 previews each argument and adds reads. run() evaluates it
+# console call (tableColumnSetter: a page setter), on the page and in a worker.
+# Real Chrome with no debugger reads errorName 1, regexpFlag 1, tableColumn 1,
+# tableColumnSetter 0, nodeListLength 0; with Runtime enabled, unpatched V8
+# previews each argument and adds reads. run() evaluates it
 # again with Runtime enabled; detect.py also runs it driver-shaped (auto-attach).
 # A copy of validate/smoke.py's, since this file must stay standalone;
 # TestCDPGetterProbeMatchesBench keeps the two equal.
@@ -232,11 +233,21 @@ CDP_GETTER_PROBE = r"""async () => {
       }
       return n;
     };
+    const writes = (target, key, run) => {
+      const saved = Object.getOwnPropertyDescriptor(target, key);
+      let n = 0;
+      Object.defineProperty(target, key, {configurable: true, set() { n++; }});
+      try { run(); } finally {
+        if (saved) Object.defineProperty(target, key, saved); else delete target[key];
+      }
+      return n;
+    };
     const columns = [];
     const out = {
       errorName: reads(Error.prototype, "name", () => console.debug(new Error(""))),
       regexpFlag: reads(RegExp.prototype, "global", () => console.debug(/x/g)),
       tableColumn: reads(columns, 0, () => console.table([{a: 1}], columns)),
+      tableColumnSetter: writes(Array.prototype, 0, () => console.table({}, "x")),
     };
     if (typeof NodeList !== "undefined") {
       out.nodeListLength = reads(NodeList.prototype, "length",
