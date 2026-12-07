@@ -1,12 +1,18 @@
-# cuttle stealth-chromium patch #57 - local-only WebRTC ICE.
+# cuttle stealth-chromium patch #57 - loopback ICE and stream TURN in forced mode.
 #
 # Source: chromium 158.0.8127.107 (ungoogled-chromium applied)
 #
 # Derived from Clearcote's 100-webrtc-leak (BSD-3 notice below).
 # --fingerprint-webrtc-ip enables forced mode by presence. With ordinary host
-# gathering the page sees a UDP host candidate named <uuid>.local and no
-# public WebRTC IP, as on a network that blocks outbound UDP. The argument
-# value is unused. STUN, TURN and ICE-TCP are disabled in this mode.
+# gathering the page sees a UDP host candidate named <uuid>.local. STUN,
+# TURN over UDP and ICE-TCP are disabled. A successful TURN allocation over
+# TCP or TLS adds a relay candidate at the server's allocated address.
+# Relay-only gathering exposes only those allocations and can return none.
+# The switch value is unused.
+#
+# TURN keeps Chromium's proxy-resolving TCP client. After WebRTC fails a
+# hostname lookup, the client dials by name using the browser's proxy rules.
+# With an HTTP CONNECT or SOCKS5 proxy selected, the proxy resolves the name.
 #
 # A frame's peer connections share one socket factory. Its UDP sockets bind
 # only to IPv4 loopback, and may send only to its own currently open UDP
@@ -86,7 +92,7 @@ diff --git a/third_party/blink/renderer/modules/peerconnection/peer_connection_d
 +    port_allocator->set_flags(port_allocator->flags() |
 +                              webrtc::PORTALLOCATOR_DISABLE_STUN |
 +                              webrtc::PORTALLOCATOR_DISABLE_TCP |
-+                              webrtc::PORTALLOCATOR_DISABLE_RELAY |
++                              webrtc::PORTALLOCATOR_DISABLE_UDP_RELAY |
 +                              webrtc::PORTALLOCATOR_LOCAL_MDNS_NAMES);
 +  }
    return port_allocator;
