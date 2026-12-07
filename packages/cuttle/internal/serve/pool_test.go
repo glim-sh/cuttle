@@ -215,9 +215,10 @@ func TestGetOrLaunchNoWebRTCPolicyWithoutProxy(t *testing.T) {
 
 var errNoExitIP = errors.New("no exit ip")
 
-// A forced WebRTC IP replaces the policy: the binary fabricates a .local host
-// and a srflx at the IP without sending, overriding any policy. With
-// no IP the proxied seed keeps the policy (fail closed).
+// A forced WebRTC IP replaces the policy: its presence confines ICE to one
+// loopback <uuid>.local host candidate plus TURN over TCP or TLS through the
+// proxy, overriding any policy. With no IP the proxied seed keeps the policy
+// (fail closed).
 func TestGetOrLaunchWebRTCIPReplacesPolicy(t *testing.T) {
 	t.Parallel()
 	hasPolicy := func(args []string) bool {
@@ -1520,6 +1521,40 @@ func TestReadinessWaitEndsWhenChromeExits(t *testing.T) {
 	}
 }
 
+// TestStartChromeSetsPersonaEnv: the process startChrome spawns sees the persona's
+// TZ, LANGUAGE and LANG exactly once each, over the values the daemon inherited.
+func TestStartChromeSetsPersonaEnv(t *testing.T) {
+	t.Setenv("TZ", "UTC")
+	t.Setenv("LANGUAGE", "fr")
+	t.Setenv("LANG", "C.UTF-8")
+	dump := filepath.Join(t.TempDir(), "env")
+	// The "browser" writes its environment to $0; the persona flags ride after it.
+	h, err := startChrome("/bin/sh", []string{
+		"-c", `env > "$0"`, dump,
+		"--fingerprint-timezone=Europe/Berlin", "--fingerprint-locale=de-DE",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-h.waitExit():
+	case <-time.After(10 * time.Second):
+		t.Fatal("exit never reported")
+	}
+	out, err := os.ReadFile(dump)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(out), "\n")
+	for _, want := range []string{"TZ=Europe/Berlin", "LANGUAGE=de-DE", "LANG=de_DE.UTF-8"} {
+		key, _, _ := strings.Cut(want, "=")
+		got := slices.DeleteFunc(slices.Clone(lines), func(l string) bool { return !strings.HasPrefix(l, key+"=") })
+		if !slices.Equal(got, []string{want}) {
+			t.Errorf("browser saw %s entries %v, want exactly %s", key, got, want)
+		}
+	}
+}
+
 // TestChromeExitWaitsForItsHelpers: a Chrome counts as exited only once its whole
 // process group is gone. A helper still flushing into the profile after the
 // browser process exited recreated Default/ behind the reap's delete.
@@ -1816,7 +1851,7 @@ func TestSessionMainKeepsConnectionParams(t *testing.T) {
 
 // TestChromeEnvSetsPersonaTZAndLocale: Chrome runs with TZ set to the zone its
 // --fingerprint-timezone names and LANGUAGE/LANG to the locale its
-// --fingerprint-locale names (the last of each, as Chrome reads them), replacing
+// --fingerprint-locale names (the last of each, as Chrome reads them), overriding
 // any inherited value, so libc-formatted local times agree with the persona's Date
 // and Intl and validationMessage follow the persona's language.
 func TestChromeEnvSetsPersonaTZAndLocale(t *testing.T) {
@@ -1828,14 +1863,15 @@ func TestChromeEnvSetsPersonaTZAndLocale(t *testing.T) {
 		"--lang=en-AU", "--fingerprint-timezone=America/New_York", "--fingerprint-locale=en-AU",
 	}
 	env := chromeEnv(base, args)
-	entries := func(key string) []string {
-		var out []string
+	// os/exec passes only the last entry of a repeated key (see TestStartChromeSetsPersonaEnv).
+	effective := func(key string) string {
+		var last string
 		for _, kv := range env {
 			if strings.HasPrefix(kv, key+"=") {
-				out = append(out, kv)
+				last = kv
 			}
 		}
-		return out
+		return last
 	}
 	for key, want := range map[string]string{
 		"TZ":       "TZ=America/New_York",
@@ -1844,8 +1880,8 @@ func TestChromeEnvSetsPersonaTZAndLocale(t *testing.T) {
 		// Chrome reads LANGUAGE ahead of LC_ALL, so libc keeps what it inherited.
 		"LC_ALL": "LC_ALL=C.UTF-8",
 	} {
-		if got := entries(key); !slices.Equal(got, []string{want}) {
-			t.Errorf("%s entries %v, want exactly %s", key, got, want)
+		if got := effective(key); got != want {
+			t.Errorf("%s resolves to %q, want %s", key, got, want)
 		}
 	}
 	if !slices.Contains(env, "PATH=/usr/bin") || !slices.Contains(env, "HOME=/root") {

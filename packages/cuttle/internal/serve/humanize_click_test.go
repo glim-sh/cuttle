@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,15 +21,17 @@ import (
 // the in-page queries the click path issues: probeFn answers the settle gate's
 // probeExpr at press time ({x,y,w,h,tattr,tval}); pollFn answers verifyToggle's
 // togglePollExpr after release ({present,attr,val}); boxFn answers aimAt's
-// centredBoxExpr ({left,top,width,height}) and hitFn its aimHitExpr ({i}). A nil
-// response value makes query() fail open. call is the 0-indexed occurrence.
-// frames, when set, replaces the driver's default press+release.
+// centredBoxExpr ({left,top,width,height}) and hitFn its aimHitExpr ({i}) for the
+// candidate points pts. A nil response value makes query() fail open. call is the
+// 0-indexed occurrence. frames, when set, replaces the driver's default
+// press+release. The fake builds an isolated world unless noWorld is set.
 type clickHarness struct {
 	probeFn func(call int) map[string]any
 	pollFn  func(call int) map[string]any
 	boxFn   func(call int) map[string]any
-	hitFn   func(call int) map[string]any
+	hitFn   func(call int, pts [][2]float64) map[string]any
 	frames  []string
+	noWorld bool
 
 	mu         sync.Mutex
 	mouse      []map[string]any
@@ -36,7 +39,12 @@ type clickHarness struct {
 	pollCalls  int
 	boxCalls   int
 	hitCalls   int
+	mainAims   int // aim probes sent without a contextId, i.e. into the page's main world
 }
+
+// harnessWorld is the execution context the fake browser hands out for the
+// probes' isolated world.
+const harnessWorld = 7.0
 
 // targetBox is the harness's default element: its centre is the driver's target
 // (125,220), as Playwright's click() aims.
@@ -64,11 +72,27 @@ func (h *clickHarness) boxResp(call int) map[string]any {
 	return targetBox
 }
 
-func (h *clickHarness) hitResp(call int) map[string]any {
+func (h *clickHarness) hitResp(call int, pts [][2]float64) map[string]any {
 	if h.hitFn != nil {
-		return h.hitFn(call)
+		return h.hitFn(call, pts)
 	}
 	return map[string]any{"i": 0.0}
+}
+
+// aimPoints recovers the candidate points an aimHitExpr carries in its trailing
+// (cx,cy,[[x,y],...]) arguments.
+func aimPoints(t *testing.T, expr string) [][2]float64 {
+	t.Helper()
+	var args []json.RawMessage
+	if err := json.Unmarshal([]byte("["+strings.TrimSuffix(expr[strings.LastIndex(expr, "})(")+3:], ")")+"]"), &args); err != nil || len(args) != 3 {
+		t.Errorf("aimHitExpr arguments unparseable (%v): %s", err, expr)
+		return nil
+	}
+	var pts [][2]float64
+	if err := json.Unmarshal(args[2], &pts); err != nil {
+		t.Errorf("aimHitExpr points unparseable: %v", err)
+	}
+	return pts
 }
 
 func (h *clickHarness) mouseOfType(typ string) []map[string]any {
@@ -125,6 +149,7 @@ func (h *clickHarness) run(t *testing.T) {
 			case "Runtime.evaluate":
 				params, _ := m["params"].(map[string]any)
 				expr, _ := params["expression"].(string)
+				_, isolated := params["contextId"]
 				var val map[string]any
 				h.mu.Lock()
 				switch {
@@ -136,13 +161,19 @@ func (h *clickHarness) run(t *testing.T) {
 				case strings.Contains(expr, "width:r.width"): // centredBoxExpr (aim)
 					call := h.boxCalls
 					h.boxCalls++
+					if !isolated {
+						h.mainAims++
+					}
 					h.mu.Unlock()
 					val = h.boxResp(call)
 				case strings.Contains(expr, "pts"): // aimHitExpr (aim verify)
 					call := h.hitCalls
 					h.hitCalls++
+					if !isolated {
+						h.mainAims++
+					}
 					h.mu.Unlock()
-					val = h.hitResp(call)
+					val = h.hitResp(call, aimPoints(t, expr))
 				default: // togglePollExpr (post-click verify)
 					call := h.pollCalls
 					h.pollCalls++
@@ -152,6 +183,12 @@ func (h *clickHarness) run(t *testing.T) {
 				if val != nil {
 					result = map[string]any{"result": map[string]any{"value": val}}
 				}
+			case "Page.getFrameTree":
+				if !h.noWorld {
+					result = map[string]any{"frameTree": map[string]any{"frame": map[string]any{"id": "F1"}}}
+				}
+			case "Page.createIsolatedWorld":
+				result = map[string]any{"executionContextId": harnessWorld}
 			case "Input.dispatchMouseEvent":
 				if p, _ := m["params"].(map[string]any); p != nil {
 					h.mu.Lock()
@@ -312,7 +349,7 @@ func TestHumanizeKeepsNonCentrePointsExact(t *testing.T) {
 // TestHumanizeAimFallsBackWhenCovered: when no off-centre draw still hits the
 // element (something covers it), the press stays at the driver's point.
 func TestHumanizeAimFallsBackWhenCovered(t *testing.T) {
-	h := &clickHarness{hitFn: func(int) map[string]any { return map[string]any{"i": -1.0} }}
+	h := &clickHarness{hitFn: func(int, [][2]float64) map[string]any { return map[string]any{"i": -1.0} }}
 	h.run(t)
 
 	presses := h.mouseOfType("mousePressed")
@@ -432,4 +469,119 @@ func TestHumanizeNoReclickWhenOverlayOpens(t *testing.T) {
 	if n := len(h.mouseOfType("mousePressed")); n != 1 {
 		t.Fatalf("browser received %d presses, want 1 (overlay over the point means the click landed)", n)
 	}
+}
+
+// pressAt returns the one press the browser received, failing on any other count.
+func (h *clickHarness) pressAt(t *testing.T) (float64, float64) {
+	t.Helper()
+	presses := h.mouseOfType("mousePressed")
+	if len(presses) != 1 {
+		t.Fatalf("browser received %d presses, want 1", len(presses))
+	}
+	px, _ := presses[0]["x"].(float64)
+	py, _ := presses[0]["y"].(float64)
+	return px, py
+}
+
+// TestHumanizeAimNeedsIsolatedWorld: a session with no isolated world sends no
+// aim probe into the page's main world, where the page could steer the press,
+// and presses the driver's exact point. A session with one aims there only.
+func TestHumanizeAimNeedsIsolatedWorld(t *testing.T) {
+	h := &clickHarness{noWorld: true, frames: []string{driverMove, driverPress, driverRelease}}
+	h.run(t)
+	if px, py := h.pressAt(t); px != 125 || py != 220 {
+		t.Fatalf("press at (%v,%v), want the driver's exact (125,220)", px, py)
+	}
+	h.mu.Lock()
+	aims := h.boxCalls + h.hitCalls
+	h.mu.Unlock()
+	if aims != 0 {
+		t.Fatalf("%d aim probes sent with no isolated world, want none", aims)
+	}
+
+	h = &clickHarness{frames: []string{driverMove, driverPress, driverRelease}}
+	h.run(t)
+	h.mu.Lock()
+	main := h.mainAims
+	h.mu.Unlock()
+	if main != 0 {
+		t.Fatalf("%d aim probes went to the page's main world, want none", main)
+	}
+}
+
+// TestHumanizeAimRejectsUncentredBox: a box whose centre is not the driver's
+// point is not the target, so the press stays exact rather than aimed around it.
+func TestHumanizeAimRejectsUncentredBox(t *testing.T) {
+	h := &clickHarness{boxFn: func(int) map[string]any {
+		return map[string]any{"left": 100.0, "top": 200.0, "width": 60.0, "height": 40.0} // centre (130,220)
+	}}
+	h.run(t)
+	if px, py := h.pressAt(t); px != 125 || py != 220 {
+		t.Fatalf("press at (%v,%v), want the driver's exact (125,220)", px, py)
+	}
+}
+
+// TestHumanizeAimKeepsAimWhenRecheckUnanswered: the press re-checks the move's
+// aim; a re-check that gets no answer keeps it instead of falling back to the
+// exact point, which would fire a micro-move off the aim before the press.
+func TestHumanizeAimKeepsAimWhenRecheckUnanswered(t *testing.T) {
+	h := &clickHarness{
+		frames: []string{driverMove, driverPress, driverRelease},
+		hitFn: func(call int, _ [][2]float64) map[string]any {
+			if call == 0 {
+				return map[string]any{"i": 0.0}
+			}
+			return nil
+		},
+	}
+	h.run(t)
+
+	h.mu.Lock()
+	mouse := slices.Clone(h.mouse)
+	boxes := h.boxCalls
+	h.mu.Unlock()
+	pressAt := slices.IndexFunc(mouse, func(m map[string]any) bool { return m["type"] == "mousePressed" })
+	if pressAt < 1 {
+		t.Fatalf("no approached press: %v", mouse)
+	}
+	last, press := mouse[pressAt-1], mouse[pressAt]
+	if last["x"] != press["x"] || last["y"] != press["y"] {
+		t.Fatalf("press at (%v,%v) but the approach ended at (%v,%v)", press["x"], press["y"], last["x"], last["y"])
+	}
+	assertOffCentre(t, "press", press["x"].(float64), press["y"].(float64))
+	if boxes != 1 {
+		t.Fatalf("aimed %d times, want once (an unanswered re-check keeps the aim)", boxes)
+	}
+}
+
+// TestHumanizeAimAvoidsNestedControl: the target is a list row centred on the
+// driver's point with a "Remove" button nested 20-40px right of centre. The page
+// answers like aimHitExpr does - a point over the button hits a different
+// interactive element than the centre - and the press never lands on the button.
+func TestHumanizeAimAvoidsNestedControl(t *testing.T) {
+	onButton := func(p [2]float64) bool { return p[0] >= 145 && p[0] <= 165 && p[1] >= 210 && p[1] <= 230 }
+	var offered atomic.Int32
+	h := &clickHarness{
+		boxFn: func(int) map[string]any {
+			return map[string]any{"left": 0.0, "top": 200.0, "width": 250.0, "height": 40.0}
+		},
+		hitFn: func(_ int, pts [][2]float64) map[string]any {
+			for i, p := range pts {
+				if !onButton(p) {
+					return map[string]any{"i": float64(i)}
+				}
+				offered.Add(1)
+			}
+			return map[string]any{"i": -1.0}
+		},
+	}
+	h.run(t)
+	px, py := h.pressAt(t)
+	if onButton([2]float64{px, py}) {
+		t.Fatalf("press at (%v,%v) landed on the nested button", px, py)
+	}
+	if px < 0 || px > 250 || py < 200 || py > 240 {
+		t.Fatalf("press at (%v,%v), outside the row", px, py)
+	}
+	t.Logf("aim draws offered on the button: %d", offered.Load())
 }

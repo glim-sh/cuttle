@@ -559,14 +559,14 @@ func (d *openDialogs) dismissRounds(ctx context.Context, label, which string, an
 	}
 }
 
-// pinGateTimeout bounds how long a session's commands wait on its pins. The
-// pins normally answer in milliseconds, but the renderer answers them, so a tab
-// that is busy, blocked on a dialog, detached or dead never does - and its
+// pinGateTimeout bounds how long a session's commands wait on its focus pin.
+// The pin normally answers in milliseconds, but the renderer answers it, so a
+// tab that is busy, blocked on a dialog, detached or dead never does - and its
 // commands must not queue forever behind it.
 const pinGateTimeout = 2 * time.Second
 
-// pinGates holds a page session's client commands until the pins the proxy sent
-// on it (pinPage) are answered. Without it a driver that attaches a fresh tab
+// pinGates holds a page session's client commands until the focus pin the proxy
+// sent on it (pinPage) is answered. Without it a driver that attaches a fresh tab
 // and navigates at once - the ordinary shape of createTarget + goto - sends its
 // Page.navigate while Emulation.setFocusEmulationEnabled is still in flight,
 // and that crashes the tab's renderer (Inspector.targetCrashed) in a few
@@ -580,7 +580,7 @@ type pinGates struct {
 }
 
 type pinGate struct {
-	lastID  int64 // the session's last pin; its reply opens the gate
+	lastID  int64 // the session's latest pin; its reply opens the gate
 	armedAt time.Time
 	open    chan struct{}
 }
@@ -596,7 +596,7 @@ func (g *pinGates) arm(sid string, lastID int64) {
 	g.gates[sid] = &pinGate{lastID: lastID, armedAt: time.Now(), open: make(chan struct{})}
 }
 
-// releaseAnswered opens every gate whose last pin is no longer outstanding.
+// releaseAnswered opens every gate whose pin is no longer outstanding.
 // Runs on the browser->client loop, the only owner of injectedIDs.
 func (g *pinGates) releaseAnswered(injectedIDs map[int64]string) {
 	g.mu.Lock()
@@ -610,7 +610,7 @@ func (g *pinGates) releaseAnswered(injectedIDs map[int64]string) {
 }
 
 // dropExpiredLocked opens and forgets gates armed longer than pinGateTimeout. A
-// tab that never answers its pins would otherwise leave its gate armed, and
+// tab that never answers its pin would otherwise leave its gate armed, and
 // every later frame on the connection would pay wait's decode.
 func (g *pinGates) dropExpiredLocked() {
 	for sid, gate := range g.gates {
@@ -621,9 +621,9 @@ func (g *pinGates) dropExpiredLocked() {
 	}
 }
 
-// wait blocks a client frame bound for a session whose pins are unanswered. It
+// wait blocks a client frame bound for a session whose pin is unanswered. It
 // runs on the connection's single client->browser pump, so it holds every
-// later frame on the connection too: normally for the pins' round trip, and for
+// later frame on the connection too: normally for the pin's round trip, and for
 // up to pinGateTimeout behind a tab that is not answering. Nothing is decoded
 // unless some gate is armed.
 func (g *pinGates) wait(ctx context.Context, frame []byte) {

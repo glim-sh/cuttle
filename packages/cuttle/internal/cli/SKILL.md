@@ -137,9 +137,10 @@ human-paced motion - that is what defeats behavioral detection, and it stays on.
 A click takes about half a second, typing about an eighth of a second per
 character, and `fill` becomes real keystrokes (past 20 characters the rest is
 pasted). A wheel scroll moves in whole notches (100 px on the Windows persona,
-40 px on macOS), so its distance is rounded to the nearest notch. A `fill` that
-times out may have left part of the value - re-read the field, never refill
-blindly.
+40 px on macOS): its distance rounds to the nearest notch, but any non-zero
+delta moves at least one and one command at most 100 - wheel again for more. A
+`fill` that times out may have left part of the value - re-read the field, never
+refill blindly.
 
 **6. Secrets never reach the transcript.** Hand cuttle the value once, then type
 it by name - cuttle substitutes it on the fill path, so it never enters argv,
