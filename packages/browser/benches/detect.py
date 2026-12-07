@@ -120,8 +120,8 @@ if not PREFS.exists() and not MERGING:
     sys.exit(f"ERROR: profile prefs not found at {PREFS}. Set PROFILE_PREFS_JSON to "
              "packages/cuttle/internal/serve/testdata/fresh-profile-prefs.json.")
 # pool.go forces --fingerprint-webrtc-ip to the resolved exit IP on every launch
-# whose geo resolves, direct or proxied, so real-Chrome-shaped host+srflx
-# candidates appear. The golden stops at ResolveWebRTCArgs and cannot carry it; a
+# whose geo resolves, direct or proxied, which turns on patch 0057's forced mode
+# (one .local host candidate, STUN off, TURN over TCP/TLS only). The golden stops at ResolveWebRTCArgs and cannot carry it; a
 # documentation-range IP stands in for the egress so none lands in a checkpoint.
 WEBRTC_IP = "203.0.113.7"
 PORT = int(os.environ.get("DETECT_CDP_PORT", "9971"))

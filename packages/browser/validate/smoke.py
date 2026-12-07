@@ -883,25 +883,17 @@ def webrtc_checks(profile_args: list[str]) -> None:
         def shape(runs: list) -> bool:
             names = []
             for cands in runs:
-                hosts = [c for c in cands if c["type"] == "host"]
-                srflx = [c for c in cands if c["type"] == "srflx"]
-                if not hosts or not all(c["address"].endswith(".local") for c in hosts):
+                if not cands or any(c["type"] != "host" or not c["address"].endswith(".local")
+                                    for c in cands):
                     return False
-                if not srflx or {c["address"] for c in srflx} != {WEBRTC_FORCED_IP}:
-                    return False
-                if any((c["relatedAddress"], c["relatedPort"]) != ("0.0.0.0", 0) for c in srflx):
-                    return False
-                if any(c["type"] not in ("host", "srflx") for c in cands):
-                    return False
-                names.append(sorted(c["address"] for c in hosts))
+                names.append(sorted(c["address"] for c in cands))
             return len(runs) == 2 and names[0] == names[1]
 
-        expect("candidates: .local host + srflx at the forced IP", out,
+        expect("candidates: only a .local host in forced mode", out,
                lambda v: json_ok(v, shape),
-               f"host <uuid>.local (same across two connections), srflx "
-               f"{WEBRTC_FORCED_IP} raddr 0.0.0.0:0, nothing else")
+               "host <uuid>.local (same across two connections), no srflx, nothing else")
         expect("UDP packets reaching the ICE server (forced)", str(len(packets)),
-               lambda v: v == "0", "0 - the srflx is fabricated, nothing is sent")
+               lambda v: v == "0", "0 - STUN is off in forced mode, nothing is sent")
 
     # Without the switch ungoogled's disable_non_proxied_udp default must still
     # hold, which is what the daemon relies on when no exit IP resolves.
