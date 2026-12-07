@@ -24,11 +24,26 @@
 #   canvas backing store is never written.
 # - --fingerprint-noise=false turns it off, as it does the audio and WebGL
 #   noise; the canvas runtime flag alone left it on.
-# On the macOS persona an accelerated readback unpremultiplies on the CPU, as
-# real Mac Chrome's Graphite does. Ganesh does it on the GPU with different
-# rounding, so the first getImageData or toDataURL of a canvas differed from
-# every read after its fallback to CPU (real Windows Chrome does the same, so
-# that persona keeps it).
+# A 2D canvas reads back from the GPU until its second getImageData drops it
+# to CPU raster (a willReadFrequently canvas starts there), and the GPU and
+# CPU unpremultiply with different rounding. Real Windows Chrome runs Ganesh
+# as the container does, so the Windows persona keeps the native path. Real
+# Mac Chrome 158's Graphite unpremultiplies a read of 64x64 pixels or more in
+# a float32 shader (colour times Apple's 1/alpha) and a smaller one on the
+# CPU; the macOS persona reads premultiplied and converts the same way, which
+# on real Mac Chrome 158 (M1 Max) matched every premultiplied colour/alpha
+# pair and both probe canvases byte for byte.
+# What a page sees on the macOS persona: its first getImageData of 64x64 or
+# more, and a toDataURL before the drop, differ from later reads only where a
+# translucent pixel's exact unpremultiplied value is a .5 tie the CPU rounds
+# the other way, each by 1 (real Mac: 23 bytes on a text probe, 24 on a
+# shapes probe). Reads under 64x64, later reads, fresh canvases compared with
+# each other, willReadFrequently canvases, and toBlob/convertToBlob (which
+# read premultiplied) are stable. Whether a canvas flips depends on its
+# pixels: real Graphite strokes a circle with analytic AA whose faint edge
+# lands on such ties, while the container's Ganesh uses 4x MSAA (alphas
+# 45/90/134/179) and does not, so a text-free shapes canvas that flips on real
+# Mac can read stable here.
 # measureText and client rects keep Bromite's per-Document factor; cuttle
 # passes neither --fingerprinting-canvas-measuretext-noise nor
 # --fingerprinting-client-rects-noise.
@@ -445,8 +460,17 @@ diff --git a/third_party/blink/renderer/platform/image-encoders/image_encoder.cc
 diff --git a/third_party/blink/renderer/platform/graphics/mailbox_texture_backing.cc b/third_party/blink/renderer/platform/graphics/mailbox_texture_backing.cc
 --- a/third_party/blink/renderer/platform/graphics/mailbox_texture_backing.cc
 +++ b/third_party/blink/renderer/platform/graphics/mailbox_texture_backing.cc
-@@ -6,10 +6,12 @@
+@@ -4,17 +4,75 @@
  
+ #include "third_party/blink/renderer/platform/graphics/mailbox_texture_backing.h"
+ 
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstdint>
++#include <limits>
++
++#include "base/containers/span.h"
  #include "cc/paint/texture_backing.h"
  #include "components/viz/common/gpu/raster_context_provider.h"
 +#include "third_party/blink/common/cuttle_seed.h"
@@ -456,16 +480,70 @@ diff --git a/third_party/blink/renderer/platform/graphics/mailbox_texture_backin
  #include "third_party/blink/renderer/platform/graphics/web_graphics_context_3d_provider_wrapper.h"
 +#include "third_party/skia/include/core/SkBitmap.h"
  #include "third_party/skia/include/core/SkImage.h"
++#include "third_party/skia/include/core/SkPixmap.h"
  #include "ui/gfx/geometry/skia_conversions.h"
++#include "ui/gfx/skia_span_util.h"
  
-@@ -91,6 +93,25 @@
+ namespace blink {
+ 
++namespace {
++
++// cuttle-stealth #55: 1/alpha as Graphite's unpremultiply shader gets it on
++// Apple silicon - the nearest float, except one ulp above it for these alphas
++// (measured on real Mac Chrome 158).
++const std::array<float, 256>& CuttleGraphiteInverseAlpha() {
++  static const std::array<float, 256> kInverse = [] {
++    std::array<float, 256> inverse{};
++    for (size_t alpha = 0; alpha < inverse.size(); ++alpha) {
++      inverse[alpha] =
++          1.0f / std::max(static_cast<float>(alpha) / 255.0f, 0.0001f);
++    }
++    constexpr std::array<uint8_t, 11> kRoundedUp = {
++        14, 28, 56, 112, 126, 174, 206, 218, 224, 246, 252};
++    for (const uint8_t alpha : kRoundedUp) {
++      inverse[alpha] = std::nextafter(inverse[alpha],
++                                      std::numeric_limits<float>::infinity());
++    }
++    return inverse;
++  }();
++  return kInverse;
++}
++
++// Graphite's shader in float32: colour times 1/alpha, rounded to 8 bits. Skia's
++// CPU conversion rounds some exact .5 values the other way, and that is all a
++// later read on the CPU differs by.
++void CuttleGraphiteUnpremultiply(const SkPixmap& pixmap) {
++  const std::array<float, 256>& inverse = CuttleGraphiteInverseAlpha();
++  const base::span<uint8_t> px = gfx::SkPixmapToWritableSpan(pixmap);
++  const size_t row_bytes = pixmap.rowBytes();
++  const size_t width_bytes = static_cast<size_t>(pixmap.width()) * 4;
++  for (size_t y = 0; y < static_cast<size_t>(pixmap.height()); ++y) {
++    const base::span<uint8_t> row = px.subspan(y * row_bytes, width_bytes);
++    for (size_t at = 0; at < row.size(); at += 4) {
++      const float inverse_alpha = inverse[row[at + 3]];
++      for (size_t channel = at; channel < at + 3; ++channel) {
++        const float color = static_cast<float>(row[channel]) / 255.0f;
++        const float unpremul = color * inverse_alpha;
++        row[channel] = static_cast<uint8_t>(
++            std::min(std::lround(double{unpremul} * 255.0), 255L));
++      }
++    }
++  }
++}
++
++}  // namespace
++
+ MailboxTextureBacking::MailboxTextureBacking(
+     scoped_refptr<gpu::ClientSharedImage> shared_image,
+     scoped_refptr<MailboxRef> mailbox_ref,
+@@ -91,6 +149,34 @@
                                         int src_y) {
    CHECK(thread_checker_.CalledOnValidThread());
    gpu::raster::RasterInterface* ri = context_provider_->RasterInterface();
-+  // cuttle-stealth #55: Ganesh unpremultiplies on the GPU and rounds apart from
-+  // Skia's CPU conversion, so an accelerated canvas's first getImageData or
-+  // toDataURL disagreed with every read after its fallback to CPU. Real Mac
-+  // Chrome (Graphite) converts on the CPU; real Windows (Ganesh) does not.
++  // cuttle-stealth #55: real Mac Chrome's Graphite unpremultiplies a read of
++  // 64x64 pixels or more in a shader that rounds unlike the container's Ganesh,
++  // and a smaller one on the CPU, so the macOS persona converts here as
++  // Graphite would. Real Windows Chrome runs Ganesh, so that persona does not.
 +  if (cuttle::seed::GetPersona() == cuttle::seed::Persona::kMacOS &&
 +      dst_info.alphaType() == kUnpremul_SkAlphaType &&
 +      sk_image_info_.alphaType() == kPremul_SkAlphaType) {
@@ -475,11 +553,20 @@ diff --git a/third_party/blink/renderer/platform/graphics/mailbox_texture_backin
 +    }
 +    // Zeroed so a read past the source can never expose stale memory.
 +    premul.eraseColor(SK_ColorTRANSPARENT);
-+    return ri->ReadbackImagePixels(
-+               GetMailbox(), shared_image_->size(), premul.info(),
-+               static_cast<GLuint>(premul.rowBytes()), src_x, src_y,
-+               /*plane_index=*/0, premul.getPixels()) &&
-+           premul.pixmap().readPixels(dst_info, dst_pixels, dst_row_bytes);
++    if (!ri->ReadbackImagePixels(
++            GetMailbox(), shared_image_->size(), premul.info(),
++            static_cast<GLuint>(premul.rowBytes()), src_x, src_y,
++            /*plane_index=*/0, premul.getPixels())) {
++      return false;
++    }
++    if (dst_info.dimensions().area() < 64 * 64 ||
++        (dst_info.colorType() != kRGBA_8888_SkColorType &&
++         dst_info.colorType() != kBGRA_8888_SkColorType)) {
++      return premul.pixmap().readPixels(dst_info, dst_pixels, dst_row_bytes);
++    }
++    CuttleGraphiteUnpremultiply(premul.pixmap());
++    return SkPixmap(dst_info, premul.getPixels(), premul.rowBytes())
++        .readPixels(dst_info, dst_pixels, dst_row_bytes);
 +  }
    return ri->ReadbackImagePixels(GetMailbox(), shared_image_->size(), dst_info,
                                   static_cast<GLuint>(dst_row_bytes), src_x,
