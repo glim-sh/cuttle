@@ -1,11 +1,11 @@
 ---
 type: Finding
 title: Container 2D canvas rasterizes like a Mac, not like Windows
-description: In cuttle's container, 2D canvas runs Ganesh GL on ANGLE over Mesa llvmpipe and antialiases paths with 4x MSAA, which is what real Mac Chrome draws (CreepJS low-entropy arc 128/191/64); real Windows Chrome draws it with analytic AA (178/247/56), the path Chrome takes under its Intel msaa_is_slow driver workaround; passing --msaa_is_slow reproduces Windows exactly, and CPU Skia (192/244/53) matches neither. Readback differs too - a canvas's first accelerated read rounds a few translucent bytes apart from later CPU reads on both real platforms (Ganesh on Windows, Graphite's float32 shader for reads of 64x64 or more on Mac 158), so patch 0055 reproduces Graphite's conversion on the macOS persona and keeps the container's Ganesh read on Windows. Patch 0055 keys its noise on alpha plus the colour of opaque pixels only, so on the Windows persona the noise leaves that first-read rounding (4-5 bytes, each off by 1) as it is instead of re-keying on it.
+description: In cuttle's container, 2D canvas runs Ganesh GL on ANGLE over Mesa llvmpipe and antialiases paths with 4x MSAA, which is what real Mac Chrome draws (CreepJS low-entropy arc 128/191/64); real Windows Chrome draws it with analytic AA (178/247/56), the path Chrome takes under its Intel msaa_is_slow driver workaround; passing --msaa_is_slow reproduces Windows exactly, and CPU Skia (192/244/53) matches neither. Chrome 158 keeps Intel on that path while other Windows GPUs draw through Graphite with MSAA (an NVIDIA reference PC reads 127/191/64), so the daemon gate checks the Windows persona against the Intel value. Readback differs too - a canvas's first accelerated read rounds a few translucent bytes apart from later CPU reads on both real platforms (Ganesh on Windows, Graphite's float32 shader for reads of 64x64 or more on Mac 158), so patch 0055 reproduces Graphite's conversion on the macOS persona and keeps the container's Ganesh read on Windows. Patch 0055 keys its noise on alpha plus the colour of opaque pixels only, so on the Windows persona the noise leaves that first-read rounding (4-5 bytes, each off by 1) as it is instead of re-keying on it.
 tags: [stealth, canvas, skia, gpu, windows, macos, creepjs]
 status: stable
 stale_after: "2027-09-01T00:00:00+00:00"
-generated: { by: claude-code/claude-opus-5-5, at: "2026-12-07T16:54:00+00:00" }
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-07T21:05:00+00:00" }
 sources:
   - id: measure
     resource: "Measurement on 2026-09-29: stealth-Chromium 151 and 154 in the amd64 and arm64 images, browser launched by cuttle serve; CreepJS's low-entropy canvas (lowEntropyImageData) with and without --msaa_is_slow, and with GPU raster disabled; raster backend Ganesh GL on ANGLE over Mesa llvmpipe, maxMsaaSamples 4"
@@ -13,6 +13,12 @@ sources:
   - id: realref
     resource: "benches/realref.py on real Chrome 154.0.8037.58 on a Mac (Apple Silicon) and on a Windows 11 PC, 2026-09-29"
     title: Real-Chrome 154 baselines
+  - id: cr158
+    resource: https://github.com/chromium/chromium/blob/158.0.8127.107/gpu/config/gpu_finch_features.cc
+    title: gpu_finch_features.cc at 158 - SkiaGraphite on by default on Windows, SkiaGraphiteWinIntel off by default
+  - id: nv158
+    resource: "Measurement on 2026-12-07: benches/realref.py on real Chrome 158.0.8127.108 on the Windows 11 posture reference PC (NVIDIA GeForce RTX 4080 SUPER), and validate/daemon-gate.py session mode on the 158.0.8127.107-2 build's Windows persona"
+    title: Real Windows 158 on an NVIDIA GPU
   - id: sharedctx
     resource: https://github.com/chromium/chromium/blob/9d414657c043ed805664bd3d0d9e3081ee3e13e2/gpu/command_buffer/service/shared_context_state.cc
     title: SharedContextState - GrContextOptions.fAllowMSAAOnNewIntel = !MSAAIsSlow(workarounds)
@@ -55,6 +61,15 @@ Intel (`fAllowMSAAOnNewIntel` is false).[^sharedctx] Skia then draws the
 same arc with analytic AA, which is what real Windows Chrome 154 reads:
 178/247/56.[^realref] The difference comes from the raster path, not from the
 GPU vendor strings, so spoofing the renderer string cannot fix it.
+
+Chrome 158 keeps that path for Intel only. Graphite is on by default on
+Windows, but Intel GPUs follow a separate `SkiaGraphiteWinIntel` feature,
+off by default, so Intel stays on Ganesh and its analytic AA.[^cr158] Other
+GPUs draw through Graphite with MSAA: the posture reference PC, an NVIDIA
+card, reads 127/191/64, and the Windows persona's 178/247/56 differs from
+it.[^nv158] The persona claims an Intel GPU, so the daemon gate checks its
+arc against the Intel value rather than against the reference PC. Real
+Chrome 158 on an Intel GPU has not been measured.
 
 ## Readback: the first read differs from the rest on both platforms
 
@@ -114,6 +129,8 @@ construction.[^measure]
 
 [^measure]: Container canvas measurements
 [^realref]: Real-Chrome 154 baselines
+[^cr158]: gpu_finch_features.cc at 158 - SkiaGraphite on by default on Windows, SkiaGraphiteWinIntel off by default
+[^nv158]: Real Windows 158 on an NVIDIA GPU
 [^sharedctx]: SharedContextState - fAllowMSAAOnNewIntel = !MSAAIsSlow(workarounds)
 [^skiautils]: skia_utils.cc - msaa_is_slow is true for all Intel GPUs
 [^args]: --msaa_is_slow on the Windows persona only

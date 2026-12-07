@@ -715,7 +715,8 @@ warm cache volume keeps a rebuild to minutes.
      and with `CUTTLE_VNC=1`, and measures the browser the daemon launched rather
      than one a harness launched: pool runs every detect.py section through the
      daemon's CDP port; session checks canvas readback and the keymap against
-     `benches/posture.json`, maximized window geometry, notification permission
+     `benches/posture.json` (the Windows low-entropy arc against real Chrome on
+     an Intel GPU), maximized window geometry, notification permission
      and are_you_a_bot over 5 loads with the bundled playwright-cli attached.
      Needs `PYLIBS` (the unpacked websocket-client wheel, as above); run each
      persona on its own arch. Exits non-zero on a failed assertion; detector
