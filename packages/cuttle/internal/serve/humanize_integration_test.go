@@ -3,6 +3,7 @@ package serve
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
@@ -48,9 +49,14 @@ func TestHumanizeExpandsMouseMove(t *testing.T) {
 	// own goroutine. The trajectory always ends pinned exactly on the target, so
 	// poll until that final sample lands (quiescence) rather than a bare count -
 	// the sample cadence is real-time and non-deterministic per run.
+	// Only the Input frames are the trajectory; the aim's in-page probes travel
+	// alongside them and fail open against this browser.
+	mouse := func() []map[string]any {
+		return slices.DeleteFunc(browser.received(), func(m map[string]any) bool { return m["method"] != methodMouse })
+	}
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		got := browser.received()
+		got := mouse()
 		n := len(got)
 		var lastX, lastY float64
 		if n > 0 {
@@ -64,7 +70,7 @@ func TestHumanizeExpandsMouseMove(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	browserGot := browser.received()
+	browserGot := mouse()
 	if len(browserGot) < 2 {
 		t.Fatalf("browser received %d commands, expected a multi-sample trajectory", len(browserGot))
 	}

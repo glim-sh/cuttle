@@ -4,7 +4,6 @@
     "--no-default-browser-check",
     "--disable-dev-shm-usage",
     "--disable-extensions",
-    "--disable-popup-blocking",
     "--disable-background-networking",
     "--metrics-recording-only",
     "--ignore-gpu-blocklist",

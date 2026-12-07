@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/glim-sh/cuttle/internal/fingerprint"
 )
 
 // Behavioral humanization rewrites a driver's instant CDP Input events into
@@ -64,12 +67,20 @@ const (
 	typoCorrectSpreadMs = 45.0
 )
 
+// CDP's mouseWheel always carries exactly one tick (input_handler.cc sets
+// wheel_ticks to +-1), and a page reads that tick as wheelDeltaY 120. So every
+// event is one notch of the persona's wheel, or wheelDeltaY and deltaY disagree.
 const (
-	scrollChunkPx  = 32.0 // nominal pixels per emitted wheel notch
-	scrollMinSteps = 3
-	scrollMaxSteps = 40
-	scrollDtMs     = 22.0 // median gap between notches at cruise
-	scrollDtSigma  = 0.30
+	wheelNotchWindowsPx = 100.0 // 3 lines per tick x kScrollbarPixelsPerLine (100/3)
+	wheelNotchMacPx     = 40.0  // kScrollbarPixelsPerCocoaTick
+	scrollMaxNotches    = 100
+
+	scrollStrokeMin     = 2 // notches one finger stroke rolls
+	scrollStrokeMax     = 6
+	scrollNotchGapMs    = 30.0 // median gap between notches inside a stroke
+	scrollNotchSigma    = 0.30
+	scrollStrokePauseMs = 160.0 // median pause to reposition the finger between strokes
+	scrollStrokeSigma   = 0.35
 )
 
 const (
@@ -106,6 +117,24 @@ const (
 	tightHoldMs      = 30.0
 	tightHoldSpread  = 10.0
 )
+
+// Off-centre aim. A click within 1px of a control's centre is a known automation
+// tell (Playwright aims at the exact centre), so the cursor goes to a gaussian
+// point around it instead: spread scaled to the box, kept aimInsetPx off its
+// edges and aimMinOffPx off its centre on at least one axis, so a page rounding
+// the click to whole pixels still sees it more than 1px away.
+const (
+	aimSpreadFrac  = 0.16 // sigma per axis as a fraction of the box side
+	aimSpreadMaxPx = 24.0
+	aimInsetPx     = 6.0
+	aimMinOffPx    = 2.0
+	aimTries       = 8
+)
+
+// mouseDownForce is the pressure a real mouse reports while a button is held.
+// CDP defaults force to 0 and blink passes it through as PointerEvent.pressure,
+// mapping only a NaN force (a real mouse) to 0.5.
+const mouseDownForce = 0.5
 
 // clickTarget is what the settle gate saw under the click point: the aria toggle
 // state the post-click verify re-checks, plus enough identity to report what the
@@ -300,39 +329,58 @@ type scrollEvent struct {
 	dt     time.Duration
 }
 
-// planScroll decomposes a single (deltaX,deltaY) wheel command into a burst of
-// smaller notches under a trapezoidal velocity profile (ease in, cruise, ease
-// out), paced slower at the ends. The notches sum EXACTLY to the requested delta
-// so the final scroll position is unchanged - the last notch absorbs rounding.
-func planScroll(rng *rand.Rand, deltaX, deltaY float64) []scrollEvent {
-	mag := math.Hypot(deltaX, deltaY)
-	if mag < scrollChunkPx {
-		return []scrollEvent{{dx: deltaX, dy: deltaY, dt: jitterDur(rng, 12, 6)}}
+// planScroll turns one (deltaX,deltaY) wheel command into whole notches of
+// notchPx, one axis per notch, rolled in short finger strokes: quick notches
+// that slow at a stroke's ends, then a pause before the next stroke. The total is
+// the request rounded to whole notches, at least one per non-zero axis, since no
+// real wheel scrolls a fraction of a notch.
+func planScroll(rng *rand.Rand, deltaX, deltaY, notchPx float64) []scrollEvent {
+	events := make([]scrollEvent, 0, notchCount(deltaY, notchPx)+notchCount(deltaX, notchPx))
+	for range notchCount(deltaY, notchPx) {
+		events = append(events, scrollEvent{dy: math.Copysign(notchPx, deltaY)})
 	}
-	steps := clampI(int(math.Round(mag/scrollChunkPx)), scrollMinSteps, scrollMaxSteps)
-
-	weights := make([]float64, steps)
-	var sum float64
-	for i := range steps {
-		p := (float64(i) + 0.5) / float64(steps)
-		weights[i] = scrollEnvelope(p) * (0.85 + rng.Float64()*0.3)
-		sum += weights[i]
+	for range notchCount(deltaX, notchPx) {
+		events = append(events, scrollEvent{dx: math.Copysign(notchPx, deltaX)})
 	}
 
-	events := make([]scrollEvent, steps)
-	var accX, accY float64
-	for i := range steps {
-		frac := weights[i] / sum
-		dx, dy := deltaX*frac, deltaY*frac
-		accX, accY = accX+dx, accY+dy
-		// Ends scroll slower (bigger gaps) than the cruise middle.
-		p := (float64(i) + 0.5) / float64(steps)
-		dtMs := scrollDtMs / scrollEnvelope(p) * logNormal(rng, scrollDtSigma)
-		events[i] = scrollEvent{dx: dx, dy: dy, dt: time.Duration(dtMs * float64(time.Millisecond))}
+	pos, size := 0, scrollStrokeSize(rng)
+	for i := range events {
+		switch {
+		case i == 0:
+			events[i].dt = jitterDur(rng, 12, 6)
+		case pos == 0:
+			events[i].dt = time.Duration(scrollStrokePauseMs * logNormal(rng, scrollStrokeSigma) * float64(time.Millisecond))
+		default:
+			p := (float64(pos) + 0.5) / float64(size)
+			events[i].dt = time.Duration(scrollNotchGapMs / scrollEnvelope(p) * logNormal(rng, scrollNotchSigma) * float64(time.Millisecond))
+		}
+		if pos++; pos == size {
+			pos, size = 0, scrollStrokeSize(rng)
+		}
 	}
-	events[steps-1].dx += deltaX - accX
-	events[steps-1].dy += deltaY - accY
 	return events
+}
+
+// notchCount is how many whole notches of notchPx best cover delta.
+func notchCount(delta, notchPx float64) int {
+	if delta == 0 {
+		return 0
+	}
+	return clampI(int(math.Round(math.Abs(delta)/notchPx)), 1, scrollMaxNotches)
+}
+
+func scrollStrokeSize(rng *rand.Rand) int {
+	return scrollStrokeMin + rng.IntN(scrollStrokeMax-scrollStrokeMin+1)
+}
+
+// wheelNotchPx is one notch of the persona's wheel. The macOS persona's
+// devicePixelRatio of 2 halves both deltaY and wheelDeltaY, so their ratio, the
+// thing a page can check, stays a real Mac's.
+func wheelNotchPx() float64 {
+	if fingerprint.PersonaIsMacOS() {
+		return wheelNotchMacPx
+	}
+	return wheelNotchWindowsPx
 }
 
 // scrollEnvelope is a trapezoid in [0,1]: ramps up over the first fifth, cruises
@@ -386,6 +434,12 @@ type humanizer struct {
 	lastClickX, lastClickY   float64 // humanized point a press landed on, reused by its release
 	lastPressCX, lastPressCY float64 // the driver's ORIGINAL press coords, to tell a click from a drag
 	haveClick                bool
+
+	// aim is the off-centre point the cursor was sent to when the driver aimed at
+	// aimFrom; a later move or press at the same driver point reuses it.
+	aimFromX, aimFromY float64
+	aimX, aimY         float64
+	haveAim            bool
 
 	// toggle state (aria-expanded/-pressed/-checked) of the element under the last
 	// press, captured by the settle gate and re-checked after release so a click a
@@ -454,9 +508,14 @@ func (h *humanizer) handleMouse(msg, params map[string]any, sid string) bool {
 	case "mouseMoved":
 		// Replace the instant teleport with a curved, paced trajectory, then
 		// answer the driver's command ourselves - the browser never sees the
-		// original single move, only our sequence.
-		h.emitMove(h.curX, h.curY, x, y, sid, buttons, modifiers)
-		h.curX, h.curY = x, y
+		// original single move, only our sequence. A move with a button held is a
+		// drag, whose path the driver means exactly, so only a free move is aimed.
+		tx, ty := x, y
+		if buttons == 0 {
+			tx, ty = h.aimAt(sid, x, y)
+		}
+		h.emitMove(h.curX, h.curY, tx, ty, sid, buttons, modifiers)
+		h.curX, h.curY = tx, ty
 		id, _ := clientID(msg)
 		_ = h.clientSend(websocket.MessageText, okResponse(id, sid))
 		return true
@@ -479,22 +538,23 @@ func (h *humanizer) handleMouse(msg, params map[string]any, sid string) bool {
 			logWarn("humanize: click at (%.0f,%.0f) landed on %s%s - a different element took the point while settling",
 				x, y, tgt.desc, where)
 		}
-		// Press at the driver's target - NO off-centre re-aim. The old off-centre
-		// pick fired a second, 12-sample micro-move between the approach and the
-		// press; blur/dismiss-sensitive widgets (Material/CDK selects, menus) read
-		// that stray motion as a mouse-leave and never open, or open then close.
-		// Pressing where the approach landed keeps the click one coherent gesture.
-		// A press with no preceding move still gets an approach so the cursor is
-		// really on the target before the button goes down.
-		if math.Hypot(x-h.curX, y-h.curY) > 2 {
-			h.emitMove(h.curX, h.curY, x, y, sid, buttons, modifiers)
+		// Press where the approach already aimed (aimAt reuses the aim of the move
+		// to this same driver point), never re-aiming between approach and press:
+		// an earlier off-centre pick at press time fired a second micro-move there,
+		// and blur/dismiss-sensitive widgets (Material/CDK selects, menus) read it
+		// as a mouse-leave and never opened. A press with no preceding move still
+		// gets an approach, made before the button goes down so it carries none.
+		px, py := h.aimAt(sid, x, y)
+		if math.Hypot(px-h.curX, py-h.curY) > 2 {
+			h.emitMove(h.curX, h.curY, px, py, sid, 0, modifiers)
 		}
-		h.curX, h.curY = x, y
+		h.curX, h.curY = px, py
 		h.lastPressCX, h.lastPressCY = x, y
-		h.lastClickX, h.lastClickY = x, y
+		h.lastClickX, h.lastClickY = px, py
 		h.haveClick = true
 		h.sleep(h.prePressDwell())
-		params["x"], params["y"] = x, y
+		params["x"], params["y"] = px, py
+		setButtonForce(params)
 		return h.forwardRewritten(msg)
 	case "mouseReleased":
 		// Release at the same point as its press (a click), holding the button a
@@ -510,6 +570,7 @@ func (h *humanizer) handleMouse(msg, params map[string]any, sid string) bool {
 		h.curX, h.curY = px, py
 		h.sleep(h.clickHold())
 		params["x"], params["y"] = px, py
+		setButtonForce(params)
 		// Settle-before-ack: a left click on an element that exposes a toggle state
 		// (aria-expanded/-pressed/-checked) is the race-prone case - the widget
 		// opens a beat after the click, so a driver that snapshots the instant its
@@ -528,8 +589,12 @@ func (h *humanizer) handleMouse(msg, params map[string]any, sid string) bool {
 		}
 		return h.forwardRewritten(msg)
 	case "mouseWheel":
-		// Replace one big wheel event with a paced burst of smaller notches that
-		// sum to the exact requested delta, then answer the driver ourselves.
+		// Replace one big wheel event with paced whole notches, then answer the
+		// driver ourselves. A driver wheels where it believes the cursor is, so a
+		// wheel at the point it last aimed goes to the aim the cursor really sits on.
+		if h.haveAim && x == h.aimFromX && y == h.aimFromY {
+			x, y = h.aimX, h.aimY
+		}
 		h.emitScroll(x, y, asFloat(params["deltaX"]), asFloat(params["deltaY"]), sid, modifiers)
 		id, _ := clientID(msg)
 		_ = h.clientSend(websocket.MessageText, okResponse(id, sid))
@@ -945,9 +1010,13 @@ func (h *humanizer) emitMove(fromX, fromY, toX, toY float64, sid string, buttons
 	}
 }
 
-// emitScroll dispatches a paced wheel burst summing to the requested delta.
+// emitScroll dispatches the requested scroll as paced whole wheel notches.
 func (h *humanizer) emitScroll(x, y, deltaX, deltaY float64, sid string, modifiers float64) {
-	for _, e := range planScroll(h.rng, deltaX, deltaY) {
+	notch := wheelNotchPx()
+	if math.Max(math.Abs(deltaX), math.Abs(deltaY)) > (scrollMaxNotches+0.5)*notch {
+		logWarn("humanize: wheel (%.0f,%.0f) capped at %d notches of %.0fpx", deltaX, deltaY, scrollMaxNotches, notch)
+	}
+	for _, e := range planScroll(h.rng, deltaX, deltaY, notch) {
 		if !h.sleep(e.dt) {
 			return
 		}
@@ -957,6 +1026,111 @@ func (h *humanizer) emitScroll(x, y, deltaX, deltaY float64, sid string, modifie
 			return
 		}
 	}
+}
+
+// aimAt returns where the cursor really goes when the driver aims at (x,y). A
+// point at the exact centre of an element, which is where Playwright's click()
+// aims, becomes a verified off-centre point inside that element; any other point,
+// and any doubt, stays exact. The same driver point keeps the same aim while it
+// still hits, so hover-then-click and a double click land as one gesture.
+func (h *humanizer) aimAt(sid string, x, y float64) (float64, float64) {
+	if h.haveAim && x == h.aimFromX && y == h.aimFromY &&
+		h.aimHit(sid, x, y, [][2]float64{{h.aimX, h.aimY}}) == 0 {
+		return h.aimX, h.aimY
+	}
+	h.haveAim = false
+	res, ok := h.query(sid, centredBoxExpr(x, y))
+	if !ok || res == nil {
+		return x, y
+	}
+	box := aimBox{x: asFloat(res["left"]), y: asFloat(res["top"]), w: asFloat(res["width"]), h: asFloat(res["height"])}
+	if box.w < 1 || box.h < 1 {
+		return x, y
+	}
+	// A wide draw can land on something covering part of the element (an
+	// overlay, a positioned sibling), so a tighter draw backs it up.
+	wx, wy := offCentre(h.rng, box, 1)
+	nx, ny := offCentre(h.rng, box, 0.5)
+	pts := [][2]float64{{wx, wy}, {nx, ny}}
+	i := h.aimHit(sid, x, y, pts)
+	if i < 0 {
+		return x, y
+	}
+	h.aimFromX, h.aimFromY = x, y
+	h.aimX, h.aimY = pts[i][0], pts[i][1]
+	h.haveAim = true
+	return h.aimX, h.aimY
+}
+
+// aimHit returns the index of the first point that still lands on the element
+// centred on (cx,cy) or inside it, or -1.
+func (h *humanizer) aimHit(sid string, cx, cy float64, pts [][2]float64) int {
+	res, ok := h.query(sid, aimHitExpr(cx, cy, pts))
+	if !ok || res == nil {
+		return -1
+	}
+	i, ok := res["i"].(float64)
+	if !ok || i < 0 || int(i) >= len(pts) {
+		return -1
+	}
+	return int(i)
+}
+
+// aimBox is an element's viewport box, as getBoundingClientRect reports it.
+type aimBox struct{ x, y, w, h float64 }
+
+// offCentre draws a press point inside b around its centre: gaussian per axis
+// with sigma scaled by spread, aimInsetPx off the edges where the box allows, and
+// aimMinOffPx off the centre on some axis whenever the box is 8px or more a side.
+func offCentre(rng *rand.Rand, b aimBox, spread float64) (float64, float64) {
+	cx, cy := b.x+b.w/2, b.y+b.h/2
+	hx := b.w/2 - math.Min(aimInsetPx, b.w/4)
+	hy := b.h/2 - math.Min(aimInsetPx, b.h/4)
+	sx := math.Min(b.w*aimSpreadFrac, aimSpreadMaxPx) * spread
+	sy := math.Min(b.h*aimSpreadFrac, aimSpreadMaxPx) * spread
+	for range aimTries {
+		dx, dy := rng.NormFloat64()*sx, rng.NormFloat64()*sy
+		if math.Abs(dx) <= hx && math.Abs(dy) <= hy && math.Max(math.Abs(dx), math.Abs(dy)) >= aimMinOffPx {
+			return cx + dx, cy + dy
+		}
+	}
+	// The draws keep missing a box small for its spread: put one random axis
+	// aimMinOffPx off the centre and the other anywhere up to that, inside the inset.
+	dx, dy := aimMinOffPx, (rng.Float64()*2-1)*aimMinOffPx
+	if rng.IntN(2) == 0 {
+		dx = -dx
+	}
+	if rng.IntN(2) == 0 {
+		dx, dy = dy, dx
+	}
+	return cx + clampF(dx, -hx, hx), cy + clampF(dy, -hy, hy)
+}
+
+// centredJS resolves the element whose box is centred within 1px on (cx,cy): the
+// element hit there or one of its ancestors. null when none is, or when the
+// point is over a frame, whose inside a probe cannot see.
+const centredJS = `function(cx,cy){var e=document.elementFromPoint(cx,cy);` +
+	`for(var d=0;e&&d<8;d++,e=e.parentElement){if(e.tagName==='IFRAME'||e.tagName==='FRAME')return null;` +
+	`var r=e.getBoundingClientRect();if(Math.abs(r.left+r.width/2-cx)<=1&&Math.abs(r.top+r.height/2-cy)<=1)return e;}` +
+	`return null;}`
+
+// centredBoxExpr returns the box of the element centred on (cx,cy), or null.
+func centredBoxExpr(cx, cy float64) string {
+	return fmt.Sprintf(`(function(cx,cy){var e=(%s)(cx,cy);if(!e)return null;var r=e.getBoundingClientRect();`+
+		`return{left:r.left,top:r.top,width:r.width,height:r.height};})(%g,%g)`, centredJS, cx, cy)
+}
+
+// aimHitExpr returns {i} for the first of pts that hits the element centred on
+// (cx,cy) or a node inside it, i=-1 for none.
+func aimHitExpr(cx, cy float64, pts [][2]float64) string {
+	list := make([]string, len(pts))
+	for i, p := range pts {
+		list[i] = fmt.Sprintf("[%g,%g]", p[0], p[1])
+	}
+	return fmt.Sprintf(`(function(cx,cy,pts){var e=(%s)(cx,cy);if(!e)return{i:-1};`+
+		`for(var i=0;i<pts.length;i++){var h=document.elementFromPoint(pts[i][0],pts[i][1]);`+
+		`if(h&&(h===e||e.contains(h)))return{i:i};}return{i:-1};})(%g,%g,[%s])`,
+		centredJS, cx, cy, strings.Join(list, ","))
 }
 
 // awaitStable is the fail-open settle gate. It waits until whatever element is
@@ -1047,6 +1221,7 @@ func tightClickParams(typ string, x, y, buttons, modifiers float64) map[string]a
 	if modifiers != 0 {
 		p["modifiers"] = modifiers
 	}
+	setButtonForce(p)
 	return p
 }
 
@@ -1449,7 +1624,20 @@ func moveCmd(id int64, sid string, x, y, buttons, modifiers float64) []byte {
 	if modifiers != 0 {
 		params["modifiers"] = modifiers
 	}
+	setButtonForce(params)
 	return dispatchCmd(id, methodMouse, sid, params)
+}
+
+// setButtonForce gives a mouse event that leaves a button down a real mouse's
+// pressure, unless the driver set its own. A release with nothing left held
+// keeps CDP's default 0, which is what a page reads after a real release too.
+func setButtonForce(p map[string]any) {
+	if _, set := p["force"]; set {
+		return
+	}
+	if asString(p[cdpType]) == "mousePressed" || asFloat(p["buttons"]) != 0 {
+		p["force"] = mouseDownForce
+	}
 }
 
 func wheelCmd(id int64, sid string, x, y, dx, dy, modifiers float64) []byte {

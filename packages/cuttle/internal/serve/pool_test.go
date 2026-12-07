@@ -1813,3 +1813,30 @@ func TestSessionMainKeepsConnectionParams(t *testing.T) {
 		t.Fatalf("main dropped its params: tz=%q locale=%q", inst.timezone, inst.locale)
 	}
 }
+
+// TestChromeEnvSetsPersonaTZ: Chrome runs with TZ set to the zone its
+// --fingerprint-timezone names (the last one, as Chrome reads it), replacing any
+// inherited TZ, so libc-formatted local times agree with the persona's Date.
+func TestChromeEnvSetsPersonaTZ(t *testing.T) {
+	base := []string{"PATH=/usr/bin", "TZ=UTC", "HOME=/root"}
+	args := []string{"--no-first-run", "--fingerprint-timezone=Europe/Paris", "--fingerprint-timezone=America/New_York"}
+	env := chromeEnv(base, args)
+	var tzs []string
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "TZ=") {
+			tzs = append(tzs, kv)
+		}
+	}
+	if !slices.Equal(tzs, []string{"TZ=America/New_York"}) {
+		t.Fatalf("TZ entries %v, want exactly TZ=America/New_York", tzs)
+	}
+	if !slices.Contains(env, "PATH=/usr/bin") || !slices.Contains(env, "HOME=/root") {
+		t.Fatalf("env lost the inherited entries: %v", env)
+	}
+	if !slices.Equal(base, []string{"PATH=/usr/bin", "TZ=UTC", "HOME=/root"}) {
+		t.Fatalf("chromeEnv modified its base: %v", base)
+	}
+	if got := chromeEnv(base, []string{"--no-first-run"}); !slices.Equal(got, base) {
+		t.Fatalf("env without a timezone flag = %v, want the base unchanged", got)
+	}
+}
