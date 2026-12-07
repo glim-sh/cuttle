@@ -650,12 +650,15 @@ warm cache volume keeps a rebuild to minutes.
      adds `hasCDPMouseLeak`. That last one is live against real Chromium and is
      the one that matters here, because cuttle dispatches input over raw CDP. The
      page scores nothing until its login form is submitted, so `detect.py` clicks
-     into the fields, types the login and submits it with input shaped as
-     production sends it (through the daemon's humanizer when one is in the path),
-     then reads `#jsonResult`. The response carries only the verdict, so it also
-     applies the page's own rule locally - a leak is any of the first six mouse
-     events with `screenX === pageX` and `screenY === pageY` - and records how far
-     each click landed from the field's centre.
+     into the fields, types the login and submits it with production-shaped
+     input: through the daemon's humanizer when one is in the path, otherwise the
+     humanizer's output sent by the harness itself (its cursor path minus tremor
+     and overshoot, a press off the field's centre drawn as the humanizer draws
+     it, and its keystroke timing). Then it reads `#jsonResult`. The response
+     carries only the verdict, so it also applies the page's own rule locally - a
+     leak is any of the first six mouse events with `screenX === pageX` and
+     `screenY === pageY` - and records how far each click landed from the field's
+     centre.
    - [rebrowser-bot-detector](https://bot-detector.rebrowser.net/) - driver-layer
      leaks, not persona plausibility. Its probes must be triggered from the
      driver; results land in `#detections-json`.
