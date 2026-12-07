@@ -14,8 +14,8 @@ session  the default `cuttle up` deployment, one long-lived headed browser:
          are_you_a_bot with the bundled playwright-cli attached (its
          Runtime.enable is on, as in every driven session), canvas readback and
          the keymap against real Chrome (benches/posture.json), maximized window
-         geometry, notification permission, and the keymap again after the
-         driver run.
+         geometry in the launch tab and in a tab a driver opens, notification
+         permission, and the keymap again after the driver run.
 --vnc    also checks that the Selkies viewer's websocket upgrades and answers.
 
 Exits 1 on any failed assertion. External detector scores, and an external page
@@ -23,12 +23,14 @@ that is unreachable, are reported as info.
 """
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 from pathlib import Path
 
 os.environ.setdefault("DETECT_CDP_PORT", "9222")
@@ -44,6 +46,7 @@ NOTIFICATION_JS = ("(async () => JSON.stringify({secure: isSecureContext,"
 # Tab strip plus toolbar of a maximized window on both platforms; posture.json's
 # notes record it (the real Windows baseline was captured restored, not maximized).
 MAXIMIZED_CHROME_HEIGHT = 87
+WINDOW_JS = "JSON.stringify({outerWidth, outerHeight, innerWidth, innerHeight, screenX, screenY})"
 # Real Chrome on the Intel iGPUs the Windows persona claims draws the low-entropy arc
 # with analytic AA; the reference PC's NVIDIA GPU draws it with MSAA. See
 # docs/knowledge/findings/container-canvas-raster-path.md.
@@ -131,6 +134,42 @@ def driver_are_you_a_bot() -> None:
                   not bot if valid else None, "; ".join(bot) if valid else "unavailable")
 
 
+def driver_tab_window(launch: dict) -> None:
+    """A tab a driver opens must sit in the launch tab's window, tab strip included.
+
+    Opened through the daemon with a bare Target.createTarget, as Playwright's
+    newPage does: a tab opened behind the current one reads outerHeight ==
+    innerHeight while a driver is attached
+    (docs/knowledge/findings/background-tab-reads-no-window-chrome.md).
+    """
+    url = json.load(urllib.request.urlopen(f"http://127.0.0.1:{detect.PORT}/json/version",
+                                           timeout=10))["webSocketDebuggerUrl"]
+    ws = websocket.create_connection(url, timeout=30)
+    ids = itertools.count(1)
+
+    def cmd(method: str, params: dict, sid: str = "") -> dict:
+        i = next(ids)
+        ws.send(json.dumps({"id": i, "method": method, "params": params} | ({"sessionId": sid} if sid else {})))
+        while (msg := json.loads(ws.recv())).get("id") != i:
+            pass
+        return msg.get("result", {})
+
+    try:
+        tid = cmd("Target.createTarget", {"url": "about:blank"})["targetId"]
+        try:
+            sid = cmd("Target.attachToTarget", {"targetId": tid, "flatten": True})["sessionId"]
+            got = json.loads(cmd("Runtime.evaluate", {"expression": WINDOW_JS, "returnByValue": True},
+                                 sid)["result"]["value"])
+        finally:
+            cmd("Target.closeTarget", {"targetId": tid})
+    finally:
+        ws.close()
+    print(f"  driver tab window {json.dumps(got, sort_keys=True)}")
+    off = [f"{k}={v} want {launch.get(k)}" for k, v in got.items() if v != launch.get(k)]
+    detect.record("a driver's new tab is in the launch tab's window", not off,
+                  "; ".join(off) or f"chrome {got['outerHeight'] - got['innerHeight']}px")
+
+
 def keymap(got: dict, real: dict, when: str) -> None:
     want = real["keyboard"]["map"]
     have = (got.get("keyboard") or {}).get("map") or {}
@@ -173,6 +212,7 @@ def session(s: detect.Session) -> None:
     except Exception as e:
         state = f"unavailable ({type(e).__name__})"
     detect.record("X window state", None, str(state))
+    driver_tab_window(g)
 
     print(f"  notifications {note}")
     detect.record("notification permission is stock (secure page)",

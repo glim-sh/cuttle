@@ -1232,7 +1232,7 @@ func TestWireSeedsBindsBeforeServing(t *testing.T) {
 	if !busy("worker") {
 		t.Fatal("a live ticket must pin its seed")
 	}
-	if r.raiseSeed == nil || pool.afterLaunch == nil {
+	if r.raiseSeed == nil || pool.afterLaunch == nil || pool.afterNewTab == nil {
 		t.Fatal("handover hooks not wired")
 	}
 	if err := os.WriteFile(r.cfg.principalsFile, fmt.Appendf(nil, "agent sha256:%x\n", sha256.Sum256([]byte(testAgentToken))), 0o600); err != nil {

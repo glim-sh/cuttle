@@ -287,13 +287,18 @@ func (p *chromePool) raiseSeedLocked(ctx context.Context, seedKey string) bool {
 	return true
 }
 
-// restoreFrontSeed is called after a background browser launches.
-func (p *chromePool) restoreFrontSeed(ctx context.Context) bool {
+// restoreFrontSeed raises the front seed again after another window came
+// forward on its own: a background browser's launch, or a new tab in seed
+// raised ("" for a launch). The front seed's own new tab leaves it on top.
+func (p *chromePool) restoreFrontSeed(ctx context.Context, raised string) bool {
 	p.handover.mu.Lock()
 	defer p.handover.mu.Unlock()
 	seedKey := p.handover.front
 	if p.runningInstance(seedKey) == nil {
 		seedKey = reservedSeed
+	}
+	if seedKey == raised {
+		return false
 	}
 	return p.raiseSeedLocked(ctx, seedKey)
 }

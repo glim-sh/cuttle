@@ -413,7 +413,10 @@ func wireSeeds(ctx context.Context, cfg serveConfig, pool *chromePool, rem *remo
 	})
 	rem.raiseSeed = pool.raiseSeed
 	// Must not run under pool.mu: getOrLaunch calls it after releasing it.
-	pool.afterLaunch = func(_ string) { pool.restoreFrontSeed(ctx) }
+	pool.afterLaunch = func(_ string) { pool.restoreFrontSeed(ctx, "") }
+	// A tab opened in front raises its seed's window too, over the one a person
+	// may have been handed.
+	pool.afterNewTab = func(seedKey string) { pool.restoreFrontSeed(ctx, seedKey) }
 }
 
 // logSessionIdentity states whether the session browser's identity outlives a

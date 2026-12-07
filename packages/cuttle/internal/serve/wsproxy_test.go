@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -779,60 +780,93 @@ func TestDialogWatchDismissesADialogNoClientSaw(t *testing.T) {
 	}
 }
 
-func TestPreventTargetFocusSteal(t *testing.T) {
-	for _, input := range []string{
-		`{"id":1,"method":"Target.createTarget","params":{"url":"about:blank"}}`,
-		`{"id":1,"sessionId":"session","method":"Target.createTarget"}`,
-		`{"id":1,"method":"Target.createTarget","params":null}`,
-	} {
-		got, ok := decodeCDP(preventTargetFocusSteal([]byte(input)))
+func TestNewTabRepliesFollowChromesFrontRule(t *testing.T) {
+	track := func(cmd string) *newTabReplies {
+		t.Helper()
+		n := &newTabReplies{pending: map[string]struct{}{}}
+		msg, ok := decodeCDP([]byte(cmd))
 		if !ok {
-			t.Fatal("invalid rewritten command")
+			t.Fatalf("bad command %s", cmd)
 		}
-		params, _ := got[cdpParams].(map[string]any)
-		if focus, exists := params["focus"]; !exists || focus != false {
-			t.Fatalf("focus not suppressed: %v", got)
+		n.track(msg)
+		return n
+	}
+	for _, cmd := range []string{
+		`{"id":1,"method":"Target.createTarget","params":{"url":"about:blank"}}`,
+		`{"id":1,"method":"Target.createTarget","params":null}`,
+		`{"id":1,"method":"Target.createTarget","params":{"focus":true}}`,
+		`{"id":1,"method":"Target.createTarget","params":{"background":false}}`,
+		`{"id":1,"method":"Target.createTarget","params":{"newWindow":true}}`,
+	} {
+		n := track(cmd)
+		if !n.opened([]byte(`{"id":1,"result":{"targetId":"T"}}`)) {
+			t.Fatalf("%s: a tab opened in front was not reported", cmd)
 		}
-		original, _ := decodeCDP([]byte(input))
-		if got[cdpID] != original[cdpID] || got[cdpSessionID] != original[cdpSessionID] {
-			t.Fatal("command identity changed")
+		if n.opened([]byte(`{"id":1,"result":{"targetId":"T"}}`)) || n.count.Load() != 0 {
+			t.Fatalf("%s: one reply was reported twice", cmd)
 		}
 	}
-	for _, input := range []string{
-		`{"id":1,"method":"Target.createTarget","params":{"focus":true}}`,
+	for _, cmd := range []string{
 		`{"id":1,"method":"Target.createTarget","params":{"focus":false}}`,
 		`{"id":1,"method":"Target.createTarget","params":{"background":true}}`,
-		`{"id":1,"method":"Target.createTarget","params":{"background":false}}`,
-		`{"id":1,"method":"Target.createTarget","params":[]}`,
-		`{"id":1,"method":"Page.navigate","params":{"url":"Target.createTarget"}}`,
-		`{"method":"Target.createTarget"`,
+		`{"id":1,"method":"Page.navigate","params":{"url":"about:blank"}}`,
+		`{"method":"Target.createTarget"}`,
 	} {
-		if got := string(preventTargetFocusSteal([]byte(input))); got != input {
-			t.Fatalf("explicit choice or unrelated command changed: %s", got)
+		if n := track(cmd); n.count.Load() != 0 {
+			t.Fatalf("%s: tracked a command that opens no tab in front", cmd)
 		}
+	}
+	n := track(`{"id":7,"sessionId":"S","method":"Target.createTarget","params":{"url":"about:blank"}}`)
+	for _, frame := range []string{
+		`{"id":7,"result":{"targetId":"T"}}`,
+		`{"id":7,"sessionId":"other","result":{"targetId":"T"}}`,
+		`{"method":"Target.targetCreated","sessionId":"S","params":{"targetInfo":{"targetId":"T"}}}`,
+	} {
+		if n.opened([]byte(frame)) {
+			t.Fatalf("%s: answered a command it does not reply to", frame)
+		}
+	}
+	if !n.opened([]byte(`{"id":7,"sessionId":"S","result":{"targetId":"T"}}`)) {
+		t.Fatal("a session's reply was not matched")
+	}
+	n = track(`{"id":8,"method":"Target.createTarget","params":{"url":"about:blank"}}`)
+	if n.opened([]byte(`{"id":8,"error":{"code":-32000,"message":"Failed to open a new tab"}}`)) || n.count.Load() != 0 {
+		t.Fatal("a failed create was reported as a tab, or never forgotten")
 	}
 }
 
-func TestProxySuppressesNewTargetFocus(t *testing.T) {
+func TestProxyOpensNewTabsInFront(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	browser, target := startCDPRecorder(t, func(map[string]any) map[string]any {
 		return map[string]any{"targetId": "new-page"}
 	})
-	proxy := startCDPProxy(t, target, cdpSessionOpts{})
+	var calls atomic.Int32
+	proxy := startCDPProxy(t, target, cdpSessionOpts{afterNewTab: func() { calls.Add(1) }})
 	client := dialCDPClient(ctx, t, proxy)
-	if err := client.Write(ctx, websocket.MessageText, []byte(`{"id":9,"method":"Target.createTarget","params":{"url":"about:blank"}}`)); err != nil {
-		t.Fatal(err)
+	for _, cmd := range []string{
+		`{"id":8,"method":"Target.createTarget","params":{"url":"about:blank","background":true}}`,
+		`{"id":9,"method":"Target.createTarget","params":{"url":"about:blank"}}`,
+	} {
+		if err := client.Write(ctx, websocket.MessageText, []byte(cmd)); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := client.Read(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, _, err := client.Read(ctx); err != nil {
-		t.Fatal(err)
+	for calls.Load() == 0 && ctx.Err() == nil {
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("afterNewTab ran %d times, want once: for the front tab only", got)
 	}
 	for _, cmd := range browser.received() {
-		if cmd[cdpMethod] == "Target.createTarget" {
-			params, _ := cmd[cdpParams].(map[string]any)
-			if params["focus"] != false || params["url"] != "about:blank" {
-				t.Fatalf("bad forwarded params: %v", params)
+		if cmd[cdpID] == float64(9) {
+			if params, _ := cmd[cdpParams].(map[string]any); len(params) != 1 || params["url"] != "about:blank" {
+				t.Fatalf("createTarget was rewritten: %v", params)
 			}
 			return
 		}

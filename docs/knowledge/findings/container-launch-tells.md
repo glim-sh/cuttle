@@ -115,7 +115,9 @@ and its `--fingerprint-webrtc-ip`.[^measure] detect.py now seeds the prefs
 keymap script is shared with the gates.[^detect][^keymap] The authoritative check
 is still a daemon-level probe: start the image through its entrypoint, let
 `cuttle serve` launch the browser, and attach the detector to serve's CDP
-endpoint.
+endpoint. That probe reads the launch tab, and a tab a driver opens through
+the daemon can read differently
+([a background tab reads no window chrome](/findings/background-tab-reads-no-window-chrome.md)).
 
 [^measure]: Daemon-level measurements of the 154 image
 [^realref]: Real-Chrome 154 baselines
