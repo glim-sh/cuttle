@@ -247,6 +247,23 @@ def _arg_value(args: tuple[str, ...], key: str) -> str | None:
     return None
 
 
+def _persona_env(args: tuple[str, ...]) -> dict[str, str]:
+    """TZ, LANGUAGE and LANG from the persona flags, as the daemon's chromeEnv sets them.
+
+    Chrome on Linux takes the zone libc formats local times in, and its UI locale
+    (Intl's default, validationMessage), only from the environment.
+    """
+    last = {k: v for k, _, v in (a.partition("=") for a in args)
+            if k in ("--fingerprint-timezone", "--fingerprint-locale")}
+    env = {}
+    if tz := last.get("--fingerprint-timezone"):
+        env["TZ"] = tz
+    if locale := last.get("--fingerprint-locale"):
+        env["LANGUAGE"] = locale
+        env["LANG"] = locale.replace("-", "_") + ".UTF-8"
+    return env
+
+
 def _fontconfig_env(fonts_dir: str | None) -> dict[str, str]:
     if not fonts_dir:
         return {}
@@ -309,6 +326,7 @@ def launch(*args: str) -> Iterator[None]:
     ]
     env = os.environ.copy()
     env.update(_fontconfig_env(_arg_value(args, "--fingerprint-fonts-dir")))
+    env.update(_persona_env(args))
     proc = subprocess.Popen(
         cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env
     )
@@ -1031,9 +1049,10 @@ DISPLAY_EXPECT = {
                                       "small-caption", "status-bar")},
     },
 }
-# V8 154's 64-bit heap_size_limit on any host with 8 GiB or more (patch 0064).
-# Read on the trusted http page, whose site-locked renderer reports it precise,
-# as real Chrome does. Non-vacuous only on a host under 8 GiB.
+# The 64-bit heap_size_limit V8 158 derives for 8 GiB or more, which patch 0064
+# reports for any persona deviceMemory from 8 up (every persona claims 16 or 32),
+# whatever the host has. Read on the trusted http page, whose site-locked renderer
+# reports it precise, as real Chrome does. Non-vacuous only on a host under 8 GiB.
 PERSONA_HEAP_LIMIT = 4395630592
 
 

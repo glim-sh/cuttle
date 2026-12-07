@@ -386,6 +386,12 @@ def capture(binary: Path, port: int, trusted: tuple[str, str] | None = None) -> 
         cmd.append(f"--unsafely-treat-insecure-origin-as-secure={trusted[1]}")
     cmd.append("about:blank")
     env = os.environ.copy()
+    # As the daemon's chromeEnv sets them: Chrome on Linux reads the zone libc
+    # formats in, and its UI locale, only from the environment.
+    flags = dict(a.partition("=")[::2] for a in BASE_ARGS)
+    locale = flags["--fingerprint-locale"]
+    env.update(TZ=flags["--fingerprint-timezone"], LANGUAGE=locale,
+               LANG=locale.replace("-", "_") + ".UTF-8")
     if FONTS_DIR:
         conf = profile / "fc.conf"
         conf.write_text(

@@ -443,9 +443,9 @@ type windowsMachine struct {
 // so the renderer string and the limits behind it can describe the same GPU.
 //
 // deviceMemory is per-machine for the same reason as the cores: it is clamped to
-// [2, 32] on desktop, not to 8, so 16 and 32 are the common answers. None is
-// below 16: an 8 GB claim also has to square with jsHeapSizeLimit, which the
-// binary derives from the host.
+// [2, 32] on desktop, not to 8, so 16 and 32 are the common answers, and none is
+// below 16. jsHeapSizeLimit follows this value in the binary (patch 0064), not
+// the host, so any entry here agrees with it.
 var windowsMachines = []windowsMachine{
 	// Intel integrated. Device IDs identify the die, hence the thread counts:
 	// 0x9A49 Tiger Lake i5-1135G7/i7-1165G7 4C/8T; 0x46A6 Alder Lake-P

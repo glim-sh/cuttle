@@ -22,6 +22,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import socket
 import struct
 import subprocess
@@ -39,6 +40,48 @@ CANDIDATES = [
     r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
 ]
 PORT = 9614
+
+# detect.py's BOTSTOP_JS, copied because realref cannot import detect.py (its
+# import-time checks need our binary). Waits for #allTestsDone, which the page adds
+# once its refine pass is over and names as the signal automation should wait for.
+# Signal cards whose weight reads "+N pts" or "info (0 pts)" are the triggered
+# ones, the latter recorded unscored.
+BOTSTOP_JS = r"""(() => {
+  const txt = (sel, root) => {
+    const e = (root || document).querySelector(sel);
+    return e ? e.textContent.trim() : null;
+  };
+  const pts = w => { const m = /(-?\d+) pts/.exec(w || ''); return m ? +m[1] : null; };
+  if ((document.getElementById('checker') || {dataset: {}}).dataset.state === 'error') return {error: txt('#status')};
+  if (!document.getElementById('allTestsDone')) return null;
+  return {
+    version: txt('.brand-version'),
+    verdict: txt('#verdictLabel'),
+    score: +txt('#verdictScore'),
+    triggered: [...document.querySelectorAll('#triggeredList li')].map(li => ({
+      id: txt('.flag-code', li), label: txt('.flag-label', li), level: txt('.flag-level', li),
+      points: pts(txt('.flag-weight', li))})),
+    signals: [...document.querySelectorAll('#categoriesRoot .sig-card')]
+      .filter(c => /^(\+|info \()/.test(txt('.sig-weight', c) || ''))
+      .map(c => ({name: txt('.sig-name', c), probe: txt('.sig-code', c),
+                  points: pts(txt('.sig-weight', c)), value: txt('.sig-val', c)})),
+  };
+})()"""
+
+# Values that look like an IP address are withheld, as detect.py does: the
+# metrics file becomes the committed posture.json.
+_ADDRESS = re.compile(r"\b(?!\d{1,3}\.0\.0\.0\b)(?:\d{1,3}\.){3}\d{1,3}\b"
+                      r"|\b(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{1,4}\b", re.I)
+
+
+def scrub(value):
+    if isinstance(value, str):
+        return _ADDRESS.sub("<ip>", value)
+    if isinstance(value, list):
+        return [scrub(v) for v in value]
+    if isinstance(value, dict):
+        return {k: scrub(v) for k, v in value.items()}
+    return value
 
 
 def find_chrome() -> str:
@@ -92,10 +135,34 @@ class Conn:
             if msg.get("id") == mine:
                 return msg
 
-    def eval(self, expr: str, await_promise: bool = True):
-        r = self.cmd("Runtime.evaluate", {"expression": expr, "returnByValue": True,
-                                          "awaitPromise": await_promise})
+    def eval(self, expr: str, await_promise: bool = True, context: int | None = None):
+        params = {"expression": expr, "returnByValue": True, "awaitPromise": await_promise}
+        if context is not None:
+            params["contextId"] = context
+        r = self.cmd("Runtime.evaluate", params)
         return r.get("result", {}).get("result", {}).get("value")
+
+
+def open_isolated(c: Conn, url: str) -> int:
+    """Navigate, wait for the new document, and return an isolated world on it.
+
+    Detector pages hook main-world natives to catch drivers, so detect.py reads
+    them from an isolated world; the reference reads them the same way. The wait
+    keys on the navigation's own loaderId, as detect.py's open_page does.
+    """
+    nav = c.cmd("Page.navigate", {"url": url}).get("result", {})
+    if nav.get("errorText"):
+        raise RuntimeError(nav["errorText"])
+    deadline = time.time() + 45
+    while True:
+        frame = c.cmd("Page.getFrameTree", {}).get("result", {}).get("frameTree", {}).get("frame", {})
+        if frame.get("loaderId") == nav.get("loaderId") and c.eval("document.readyState", False) != "loading":
+            break
+        if time.time() > deadline:
+            raise TimeoutError(f"{url} did not load within 45s")
+        time.sleep(1)
+    world = c.cmd("Page.createIsolatedWorld", {"frameId": frame["id"], "worldName": "realref"})
+    return world["result"]["executionContextId"]
 
 
 def main() -> int:
@@ -180,24 +247,21 @@ def main() -> int:
     except Exception as e:
         metrics["are_you_a_bot"] = {"error": f"{type(e).__name__}"}
 
+    # The page explains every signal in prose, so HUMAN and AUTOMATED appear in its
+    # body whatever the verdict: read the verdict element, as detect.py does.
     try:
-        c.cmd("Page.navigate", {"url": "https://botstop.io/"})
-        time.sleep(15)
-        txt = (c.eval("document.body ? document.body.innerText : ''", False) or "")
-        words = txt.split()
-        score = None
-        for i, w in enumerate(words):
-            if w == "SCORE" and i + 1 < len(words):
-                try:
-                    score = int(words[i + 1])
-                except ValueError:
-                    pass
-        metrics["botstop"] = {
-            "verdict": "HUMAN" if "HUMAN" in txt else ("AUTOMATED" if "AUTOMATED" in txt else "?"),
-            "score": score,
-        }
+        ctx = open_isolated(c, "https://botstop.io/")
+        deadline = time.time() + 90
+        d = None
+        while d is None:
+            d = c.eval(BOTSTOP_JS, False, context=ctx)
+            if d is None:
+                if time.time() > deadline:
+                    raise TimeoutError("botstop gave no result in 90s")
+                time.sleep(2)
+        metrics["botstop"] = scrub(d)
     except Exception as e:
-        metrics["botstop"] = {"error": f"{type(e).__name__}"}
+        metrics["botstop"] = {"error": f"{type(e).__name__}: {scrub(str(e))}"}
 
     proc.terminate()
     print(json.dumps(metrics, indent=2, sort_keys=True))

@@ -1814,29 +1814,64 @@ func TestSessionMainKeepsConnectionParams(t *testing.T) {
 	}
 }
 
-// TestChromeEnvSetsPersonaTZ: Chrome runs with TZ set to the zone its
-// --fingerprint-timezone names (the last one, as Chrome reads it), replacing any
-// inherited TZ, so libc-formatted local times agree with the persona's Date.
-func TestChromeEnvSetsPersonaTZ(t *testing.T) {
-	base := []string{"PATH=/usr/bin", "TZ=UTC", "HOME=/root"}
-	args := []string{"--no-first-run", "--fingerprint-timezone=Europe/Paris", "--fingerprint-timezone=America/New_York"}
-	env := chromeEnv(base, args)
-	var tzs []string
-	for _, kv := range env {
-		if strings.HasPrefix(kv, "TZ=") {
-			tzs = append(tzs, kv)
-		}
+// TestChromeEnvSetsPersonaTZAndLocale: Chrome runs with TZ set to the zone its
+// --fingerprint-timezone names and LANGUAGE/LANG to the locale its
+// --fingerprint-locale names (the last of each, as Chrome reads them), replacing
+// any inherited value, so libc-formatted local times agree with the persona's Date
+// and Intl and validationMessage follow the persona's language.
+func TestChromeEnvSetsPersonaTZAndLocale(t *testing.T) {
+	base := []string{"PATH=/usr/bin", "TZ=UTC", "LANG=C.UTF-8", "LANGUAGE=fr", "LC_ALL=C.UTF-8", "HOME=/root"}
+	baseCopy := slices.Clone(base)
+	args := []string{
+		"--no-first-run",
+		"--fingerprint-timezone=Europe/Paris", "--fingerprint-locale=de-DE",
+		"--lang=en-AU", "--fingerprint-timezone=America/New_York", "--fingerprint-locale=en-AU",
 	}
-	if !slices.Equal(tzs, []string{"TZ=America/New_York"}) {
-		t.Fatalf("TZ entries %v, want exactly TZ=America/New_York", tzs)
+	env := chromeEnv(base, args)
+	entries := func(key string) []string {
+		var out []string
+		for _, kv := range env {
+			if strings.HasPrefix(kv, key+"=") {
+				out = append(out, kv)
+			}
+		}
+		return out
+	}
+	for key, want := range map[string]string{
+		"TZ":       "TZ=America/New_York",
+		"LANGUAGE": "LANGUAGE=en-AU",
+		"LANG":     "LANG=en_AU.UTF-8",
+		// Chrome reads LANGUAGE ahead of LC_ALL, so libc keeps what it inherited.
+		"LC_ALL": "LC_ALL=C.UTF-8",
+	} {
+		if got := entries(key); !slices.Equal(got, []string{want}) {
+			t.Errorf("%s entries %v, want exactly %s", key, got, want)
+		}
 	}
 	if !slices.Contains(env, "PATH=/usr/bin") || !slices.Contains(env, "HOME=/root") {
 		t.Fatalf("env lost the inherited entries: %v", env)
 	}
-	if !slices.Equal(base, []string{"PATH=/usr/bin", "TZ=UTC", "HOME=/root"}) {
+	if !slices.Equal(base, baseCopy) {
 		t.Fatalf("chromeEnv modified its base: %v", base)
 	}
-	if got := chromeEnv(base, []string{"--no-first-run"}); !slices.Equal(got, base) {
-		t.Fatalf("env without a timezone flag = %v, want the base unchanged", got)
+	if got := chromeEnv(base, []string{"--no-first-run", "--lang=de-DE"}); !slices.Equal(got, base) {
+		t.Fatalf("env without persona zone or locale flags = %v, want the base unchanged", got)
+	}
+}
+
+// The launch argv carries the connection's zone and locale in the flags chromeEnv
+// reads, so a renamed flag cannot silently drop the persona's environment.
+func TestLaunchArgsFeedChromeEnv(t *testing.T) {
+	fl := &fakeLauncher{port: 5100}
+	pool := newTestPool(t, serveConfig{}, fl.toLauncher())
+	defer pool.shutdown()
+	if _, err := pool.getOrLaunch(context.Background(), connectRequest{seed: "s1", timezone: "Europe/Berlin", locale: "de-DE"}); err != nil {
+		t.Fatal(err)
+	}
+	env := chromeEnv(nil, fl.lastArgs())
+	for _, want := range []string{"TZ=Europe/Berlin", "LANGUAGE=de-DE", "LANG=de_DE.UTF-8"} {
+		if !slices.Contains(env, want) {
+			t.Errorf("env %v lacks %s", env, want)
+		}
 	}
 }
