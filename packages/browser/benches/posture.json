@@ -74,7 +74,7 @@
               "name": "Side-Channel: GPU Shader Time",
               "points": 25,
               "probe": "WebGL 96-tap trilinear texture2D",
-              "value": "210.3 ms for 6 blended 256\u00d7256 passes: software rasterizer, or an old or busy GPU"
+              "value": "195.6 ms for 6 blended 256\u00d7256 passes: software rasterizer, or an old or busy GPU"
             }
           ],
           "triggered": [
@@ -113,9 +113,9 @@
           "isBot": false,
           "local": {
             "clickOffsetPx": {
-              "email": 1,
-              "password": 1,
-              "submit": 1
+              "email": 34,
+              "password": 21,
+              "submit": 31
             },
             "leak": false,
             "window": {
@@ -354,15 +354,15 @@
             "userBufferIntact": true
           },
           "audio_clock": {
-            "audioSeconds": 2.8853333333333335,
+            "audioSeconds": 3.002666666666667,
             "baseLatency": 0.005333333333333333,
             "outputLatency": 0.016,
-            "outputTimestampLagMs": 5.5,
-            "ratio": 0.9614893309861232,
+            "outputTimestampLagMs": 1.7,
+            "ratio": 1.0007554548361974,
             "sampleRate": 48000,
-            "startDelayMs": 11,
+            "startDelayMs": 10,
             "state": "running",
-            "wallSeconds": 3.0008999999761583
+            "wallSeconds": 3.000399999976158
           },
           "builtin_ai": {
             "LanguageDetector": {
@@ -372,7 +372,7 @@
             },
             "LanguageModel": {
               "availability": "never settled",
-              "ms": 5001,
+              "ms": 5000,
               "type": "function"
             },
             "Proofreader": {
@@ -383,7 +383,7 @@
             },
             "Summarizer": {
               "availability": "never settled",
-              "ms": 5002,
+              "ms": 5000,
               "type": "function"
             },
             "Translator": {
@@ -397,7 +397,7 @@
           },
           "canvas": {
             "clearRectMax": 0,
-            "convertToBlobHash": "b6779c51",
+            "convertToBlobHash": "2b61fa1e",
             "convertToBlobMatchesToBlob": true,
             "emptyMeasure": [
               0,
@@ -408,7 +408,7 @@
               2
             ],
             "emptyMeasureIntegers": true,
-            "getImageData": "70a7ef26",
+            "getImageData": "96b4480b",
             "lowEntropyImageData": "255255255255128128128255191191191255646464255",
             "measureTextWidth": 253.107421875,
             "rotatedRect": [
@@ -423,7 +423,7 @@
               "toDataURL": true
             },
             "toBlobMatches": false,
-            "toDataURL": "60bd5b87"
+            "toDataURL": "5e1e78c8"
           },
           "canvas_stability": {
             "shapes": {
@@ -1007,17 +1007,17 @@
             "size": 48
           },
           "last_modified": {
-            "date": "Mon Dec 07 2026 13:37:33 GMT-0500 (Eastern Standard Time)",
+            "date": "Mon Dec 07 2026 15:41:44 GMT-0500 (Eastern Standard Time)",
             "gapMinutes": 0,
-            "lastModified": "12/07/2026 13:37:33",
+            "lastModified": "12/07/2026 15:41:44",
             "offsetMinutes": 300,
             "temporal": "America/New_York",
             "timeZone": "America/New_York"
           },
           "last_modified_tz_override": {
-            "date": "Mon Dec 07 2026 13:37:42 GMT-0500 (Eastern Standard Time)",
+            "date": "Mon Dec 07 2026 15:41:53 GMT-0500 (Eastern Standard Time)",
             "gapMinutes": 0,
-            "lastModified": "12/07/2026 13:37:42",
+            "lastModified": "12/07/2026 15:41:53",
             "offsetMinutes": 300,
             "temporal": "America/New_York",
             "timeZone": "America/New_York"
@@ -7993,26 +7993,26 @@
             },
             "webgl": {
               "callsPerMs": {
-                "ALIASED_LINE_WIDTH_RANGE": 7,
-                "DEPTH_BITS": 4.2,
-                "MAX_TEXTURE_SIZE": 4344.6,
-                "RED_BITS": 6,
-                "RENDERER": 2309.4,
-                "SAMPLES": 3.4,
-                "UNMASKED_RENDERER_WEBGL": 8
+                "ALIASED_LINE_WIDTH_RANGE": 18.8,
+                "DEPTH_BITS": 17,
+                "MAX_TEXTURE_SIZE": 4740.4,
+                "RED_BITS": 13.6,
+                "RENDERER": 2535,
+                "SAMPLES": 17.4,
+                "UNMASKED_RENDERER_WEBGL": 15.8
               },
               "extensionCount": 35,
               "pixelLocalStorage": false
             },
             "webgl2": {
               "callsPerMs": {
-                "ALIASED_LINE_WIDTH_RANGE": 4.6,
-                "DEPTH_BITS": 5.2,
-                "MAX_TEXTURE_SIZE": 4328,
-                "RED_BITS": 5.6,
-                "RENDERER": 3246.6,
-                "SAMPLES": 6.2,
-                "UNMASKED_RENDERER_WEBGL": 5.6
+                "ALIASED_LINE_WIDTH_RANGE": 17.8,
+                "DEPTH_BITS": 17,
+                "MAX_TEXTURE_SIZE": 4109.4,
+                "RED_BITS": 16.6,
+                "RENDERER": 3279,
+                "SAMPLES": 17.4,
+                "UNMASKED_RENDERER_WEBGL": 17
               },
               "extensionCount": 32,
               "pixelLocalStorage": true
@@ -8071,7 +8071,7 @@
             "connected": true,
             "connectionState": "connected",
             "iceConnectionState": "connected",
-            "ms": 8,
+            "ms": 10,
             "pair": {
               "local": [
                 "host",
@@ -8205,7 +8205,10 @@
         "binary_version": "Chrome/158.0.8127.108",
         "botstop": {
           "score": 0,
-          "verdict": "HUMAN"
+          "signals": [],
+          "triggered": [],
+          "verdict": "HUMAN",
+          "version": "v13.0"
         },
         "creepjs": {
           "headlessRating": 0,
@@ -8234,7 +8237,7 @@
                 "baseLatency": 0.01,
                 "frames": 480,
                 "maxChannelCount": 2,
-                "outputLatency": 0.04,
+                "outputLatency": 0.176,
                 "renderQuantumSize": 128,
                 "sampleRate": 48000,
                 "state": "running"
@@ -8243,7 +8246,7 @@
                 "baseLatency": 0.005333333333333333,
                 "frames": 256,
                 "maxChannelCount": 2,
-                "outputLatency": 0.032,
+                "outputLatency": 0.168,
                 "renderQuantumSize": 128,
                 "sampleRate": 48000,
                 "state": "running"
@@ -8252,7 +8255,7 @@
                 "baseLatency": 0.005333333333333333,
                 "frames": 256,
                 "maxChannelCount": 2,
-                "outputLatency": 0.032,
+                "outputLatency": 0.168,
                 "renderQuantumSize": 128,
                 "sampleRate": 48000,
                 "state": "running"
@@ -8261,7 +8264,7 @@
                 "baseLatency": 0.021333333333333333,
                 "frames": 1024,
                 "maxChannelCount": 2,
-                "outputLatency": 0.048,
+                "outputLatency": 0.184,
                 "renderQuantumSize": 128,
                 "sampleRate": 48000,
                 "state": "running"
@@ -8270,7 +8273,7 @@
                 "baseLatency": 0.005333333333333333,
                 "frames": 256,
                 "maxChannelCount": 2,
-                "outputLatency": 0.032,
+                "outputLatency": 0.168,
                 "renderQuantumSize": 128,
                 "sampleRate": 48000,
                 "state": "running"
@@ -8279,7 +8282,7 @@
                 "baseLatency": 0.005351473922902495,
                 "frames": 236,
                 "maxChannelCount": 2,
-                "outputLatency": 0.032,
+                "outputLatency": 0.168,
                 "renderQuantumSize": 128,
                 "sampleRate": 44100,
                 "state": "running"
@@ -8294,25 +8297,25 @@
             "userBufferIntact": true
           },
           "audio_clock": {
-            "audioSeconds": 3.072,
+            "audioSeconds": 2.7680000000000002,
             "baseLatency": 0.005333333333333333,
-            "outputLatency": 0.032,
-            "outputTimestampLagMs": 4.6,
-            "ratio": 0.9987970218103651,
+            "outputLatency": 0.168,
+            "outputTimestampLagMs": 3.1,
+            "ratio": 0.9027755128594881,
             "sampleRate": 48000,
-            "startDelayMs": 30,
+            "startDelayMs": 41,
             "state": "running",
-            "wallSeconds": 3.0757000000178816
+            "wallSeconds": 3.066100000023842
           },
           "builtin_ai": {
             "LanguageDetector": {
-              "availability": "available",
+              "availability": "downloadable",
               "ms": 0,
               "type": "function"
             },
             "LanguageModel": {
-              "availability": "never settled",
-              "ms": 5029,
+              "availability": "downloadable",
+              "ms": 638,
               "type": "function"
             },
             "Proofreader": {
@@ -8322,13 +8325,13 @@
               "type": "undefined"
             },
             "Summarizer": {
-              "availability": "never settled",
-              "ms": 5030,
+              "availability": "downloadable",
+              "ms": 638,
               "type": "function"
             },
             "Translator": {
               "availability": "downloadable",
-              "ms": 1,
+              "ms": 0,
               "type": "function"
             },
             "Writer": {
@@ -8558,12 +8561,14 @@
               "errorName": 1,
               "nodeListLength": 0,
               "regexpFlag": 1,
-              "tableColumn": 1
+              "tableColumn": 1,
+              "tableColumnSetter": 0
             },
             "worker": {
               "errorName": 1,
               "regexpFlag": 1,
-              "tableColumn": 1
+              "tableColumn": 1,
+              "tableColumnSetter": 0
             }
           },
           "cdp_runtime_enabled": {
@@ -8571,19 +8576,21 @@
               "errorName": 3,
               "nodeListLength": 1,
               "regexpFlag": 2,
-              "tableColumn": 2
+              "tableColumn": 2,
+              "tableColumnSetter": 1
             },
             "worker": {
               "errorName": 1,
               "regexpFlag": 1,
-              "tableColumn": 1
+              "tableColumn": 1,
+              "tableColumnSetter": 0
             }
           },
           "client_hints": {
             "acceptCH": "Sec-CH-UA-Full-Version-List, Sec-CH-UA-Platform-Version, Device-Memory, Sec-CH-Device-Memory, DPR, Sec-CH-DPR, Viewport-Width, Sec-CH-Viewport-Width, RTT, Downlink, ECT",
             "fetch": {
               "device-memory": "32",
-              "downlink": "1.65",
+              "downlink": "1.75",
               "dpr": "2",
               "ect": "4g",
               "rtt": "50",
@@ -8604,7 +8611,7 @@
             },
             "img": {
               "device-memory": "32",
-              "downlink": "1.65",
+              "downlink": "1.75",
               "dpr": "2",
               "ect": "4g",
               "rtt": "50",
@@ -8620,7 +8627,7 @@
             },
             "js": {
               "connection": {
-                "downlink": 1.65,
+                "downlink": 1.75,
                 "effectiveType": "4g",
                 "rtt": 50,
                 "saveData": false
@@ -8664,10 +8671,10 @@
             },
             "navigation": {
               "device-memory": "32",
-              "downlink": "1.65",
+              "downlink": "1.75",
               "dpr": "2",
               "ect": "4g",
-              "rtt": "50",
+              "rtt": "100",
               "sec-ch-device-memory": "32",
               "sec-ch-dpr": "2",
               "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"Google Chrome\";v=\"158\"",
@@ -8911,17 +8918,17 @@
             "size": 48
           },
           "last_modified": {
-            "date": "Mon Dec 07 2026 15:53:16 GMT+0000 (<host-zone>)",
+            "date": "Mon Dec 07 2026 20:17:52 GMT+0000 (<host-zone>)",
             "gapMinutes": 0,
-            "lastModified": "12/07/2026 15:53:16",
+            "lastModified": "12/07/2026 20:17:52",
             "offsetMinutes": 0,
             "temporal": "<host-zone>",
             "timeZone": "<host-zone>"
           },
           "last_modified_tz_override": {
-            "date": "Mon Dec 07 2026 10:53:25 GMT-0500 (Eastern Standard Time)",
+            "date": "Mon Dec 07 2026 15:17:57 GMT-0500 (Eastern Standard Time)",
             "gapMinutes": 300,
-            "lastModified": "12/07/2026 15:53:25",
+            "lastModified": "12/07/2026 20:17:57",
             "offsetMinutes": 300,
             "temporal": "America/New_York",
             "timeZone": "America/New_York"
@@ -13360,7 +13367,6 @@
               "ariaNotify",
               "bgColor",
               "body",
-              "browsingTopics",
               "captureEvents",
               "caretPositionFromPoint",
               "caretRangeFromPoint",
@@ -13604,7 +13610,6 @@
               "aria-notify",
               "autoplay",
               "bluetooth",
-              "browsing-topics",
               "camera",
               "captured-surface-control",
               "ch-device-memory",
@@ -13649,7 +13654,6 @@
               "hid",
               "identity-credentials-get",
               "idle-detection",
-              "interest-cohort",
               "keyboard-map",
               "language-detector",
               "language-model",
@@ -13687,7 +13691,6 @@
               "aria-notify",
               "autoplay",
               "bluetooth",
-              "browsing-topics",
               "camera",
               "captured-surface-control",
               "ch-device-memory",
@@ -13732,7 +13735,6 @@
               "hid",
               "identity-credentials-get",
               "idle-detection",
-              "interest-cohort",
               "keyboard-map",
               "language-detector",
               "language-model",
@@ -14110,8 +14112,6 @@
               "EyeDropper",
               "FeaturePolicy",
               "FederatedCredential",
-              "Fence",
-              "FencedFrameConfig",
               "FetchLaterResult",
               "File",
               "FileList",
@@ -14210,7 +14210,6 @@
               "HTMLDocument",
               "HTMLElement",
               "HTMLEmbedElement",
-              "HTMLFencedFrameElement",
               "HTMLFieldSetElement",
               "HTMLFontElement",
               "HTMLFormControlsCollection",
@@ -14896,7 +14895,6 @@
               "eval",
               "event",
               "external",
-              "fence",
               "fetch",
               "fetchLater",
               "find",
@@ -15915,26 +15913,26 @@
             },
             "webgl": {
               "callsPerMs": {
-                "ALIASED_LINE_WIDTH_RANGE": 21,
-                "DEPTH_BITS": 23.2,
-                "MAX_TEXTURE_SIZE": 6149.8,
-                "RED_BITS": 21.6,
-                "RENDERER": 4720.6,
-                "SAMPLES": 22.8,
-                "UNMASKED_RENDERER_WEBGL": 17.4
+                "ALIASED_LINE_WIDTH_RANGE": 15.2,
+                "DEPTH_BITS": 11.6,
+                "MAX_TEXTURE_SIZE": 5846.2,
+                "RED_BITS": 13,
+                "RENDERER": 4653.6,
+                "SAMPLES": 11.2,
+                "UNMASKED_RENDERER_WEBGL": 11.6
               },
               "extensionCount": 39,
               "pixelLocalStorage": false
             },
             "webgl2": {
               "callsPerMs": {
-                "ALIASED_LINE_WIDTH_RANGE": 20,
+                "ALIASED_LINE_WIDTH_RANGE": 17.2,
                 "DEPTH_BITS": 17.6,
-                "MAX_TEXTURE_SIZE": 5002.8,
-                "RED_BITS": 22,
-                "RENDERER": 4485,
-                "SAMPLES": 19,
-                "UNMASKED_RENDERER_WEBGL": 21.8
+                "MAX_TEXTURE_SIZE": 5532.2,
+                "RED_BITS": 17.2,
+                "RENDERER": 4437,
+                "SAMPLES": 18.6,
+                "UNMASKED_RENDERER_WEBGL": 15.4
               },
               "extensionCount": 37,
               "pixelLocalStorage": true
@@ -16075,7 +16073,7 @@
             "connected": true,
             "connectionState": "connected",
             "iceConnectionState": "connected",
-            "ms": 10,
+            "ms": 40,
             "pair": {
               "local": [
                 "host",
@@ -16212,17 +16210,15 @@
         },
         "browserscan_bot": "Normal",
         "cdp_mouse_leak": {
-          "flagged": [
-            "suspiciousClientSideBehavior"
-          ],
+          "flagged": [],
           "hasCDPMouseLeak": false,
           "input": "humanizer-shaped, sent by this harness",
-          "isBot": true,
+          "isBot": false,
           "local": {
             "clickOffsetPx": {
-              "email": 1,
-              "password": 1,
-              "submit": 1
+              "email": 16,
+              "password": 10,
+              "submit": 8
             },
             "leak": false,
             "window": {
@@ -16463,12 +16459,12 @@
             "audioSeconds": 3,
             "baseLatency": 0.01,
             "outputLatency": 0.032,
-            "outputTimestampLagMs": 9.7,
-            "ratio": 0.9998666844419503,
+            "outputTimestampLagMs": 9.6,
+            "ratio": 0.9999000099989069,
             "sampleRate": 48000,
             "startDelayMs": 10,
             "state": "running",
-            "wallSeconds": 3.0004000000003725
+            "wallSeconds": 3.0003000000002795
           },
           "builtin_ai": {
             "LanguageDetector": {
@@ -16503,7 +16499,7 @@
           },
           "canvas": {
             "clearRectMax": 0,
-            "convertToBlobHash": "370445c9",
+            "convertToBlobHash": "2b400867",
             "convertToBlobMatchesToBlob": true,
             "emptyMeasure": [
               0,
@@ -16514,7 +16510,7 @@
               2
             ],
             "emptyMeasureIntegers": true,
-            "getImageData": "841f1ce8",
+            "getImageData": "b7255281",
             "lowEntropyImageData": "255255255255178178178255247247247255565656255",
             "measureTextWidth": 253.107421875,
             "rotatedRect": [
@@ -16529,7 +16525,7 @@
               "toDataURL": true
             },
             "toBlobMatches": false,
-            "toDataURL": "1cab2193"
+            "toDataURL": "f1bf34f7"
           },
           "canvas_stability": {
             "shapes": {
@@ -17113,17 +17109,17 @@
             "size": 48
           },
           "last_modified": {
-            "date": "Mon Dec 07 2026 13:37:25 GMT-0500 (Eastern Standard Time)",
+            "date": "Mon Dec 07 2026 15:43:13 GMT-0500 (Eastern Standard Time)",
             "gapMinutes": 0,
-            "lastModified": "12/07/2026 13:37:25",
+            "lastModified": "12/07/2026 15:43:13",
             "offsetMinutes": 300,
             "temporal": "America/New_York",
             "timeZone": "America/New_York"
           },
           "last_modified_tz_override": {
-            "date": "Mon Dec 07 2026 13:37:31 GMT-0500 (Eastern Standard Time)",
+            "date": "Mon Dec 07 2026 15:43:19 GMT-0500 (Eastern Standard Time)",
             "gapMinutes": 0,
-            "lastModified": "12/07/2026 13:37:31",
+            "lastModified": "12/07/2026 15:43:19",
             "offsetMinutes": 300,
             "temporal": "America/New_York",
             "timeZone": "America/New_York"
@@ -24099,26 +24095,26 @@
             },
             "webgl": {
               "callsPerMs": {
-                "ALIASED_LINE_WIDTH_RANGE": 10.2,
-                "DEPTH_BITS": 10.2,
-                "MAX_TEXTURE_SIZE": 4782.8,
-                "RED_BITS": 10.2,
-                "RENDERER": 3680.8,
-                "SAMPLES": 10.4,
-                "UNMASKED_RENDERER_WEBGL": 9.8
+                "ALIASED_LINE_WIDTH_RANGE": 12,
+                "DEPTH_BITS": 12.4,
+                "MAX_TEXTURE_SIZE": 5118.6,
+                "RED_BITS": 12.2,
+                "RENDERER": 3750.6,
+                "SAMPLES": 12.4,
+                "UNMASKED_RENDERER_WEBGL": 12
               },
               "extensionCount": 35,
               "pixelLocalStorage": false
             },
             "webgl2": {
               "callsPerMs": {
-                "ALIASED_LINE_WIDTH_RANGE": 9.8,
-                "DEPTH_BITS": 10.4,
-                "MAX_TEXTURE_SIZE": 4484.2,
-                "RED_BITS": 10,
-                "RENDERER": 3215.2,
-                "SAMPLES": 10.2,
-                "UNMASKED_RENDERER_WEBGL": 10.2
+                "ALIASED_LINE_WIDTH_RANGE": 12.2,
+                "DEPTH_BITS": 12.2,
+                "MAX_TEXTURE_SIZE": 4833.4,
+                "RED_BITS": 12.2,
+                "RENDERER": 3595.4,
+                "SAMPLES": 12.2,
+                "UNMASKED_RENDERER_WEBGL": 12
               },
               "extensionCount": 33,
               "pixelLocalStorage": true
@@ -24177,7 +24173,7 @@
             "connected": true,
             "connectionState": "connected",
             "iceConnectionState": "connected",
-            "ms": 7,
+            "ms": 6,
             "pair": {
               "local": [
                 "host",
@@ -24311,7 +24307,10 @@
         "binary_version": "Chrome/158.0.8127.108",
         "botstop": {
           "score": 0,
-          "verdict": "HUMAN"
+          "signals": [],
+          "triggered": [],
+          "verdict": "HUMAN",
+          "version": "v13.0"
         },
         "creepjs": {
           "headlessRating": 0,
@@ -24399,25 +24398,25 @@
             "userBufferIntact": true
           },
           "audio_clock": {
-            "audioSeconds": 3,
+            "audioSeconds": 3.010666666666667,
             "baseLatency": 0.01,
             "outputLatency": 0.04,
-            "outputTimestampLagMs": 6.1,
-            "ratio": 0.9996001599360411,
+            "outputTimestampLagMs": 6.4,
+            "ratio": 0.9990266348105847,
             "sampleRate": 48000,
-            "startDelayMs": 31,
+            "startDelayMs": 11,
             "state": "running",
-            "wallSeconds": 3.0011999999999532
+            "wallSeconds": 3.01360000000149
           },
           "builtin_ai": {
             "LanguageDetector": {
               "availability": "available",
-              "ms": 6,
+              "ms": 0,
               "type": "function"
             },
             "LanguageModel": {
               "availability": "downloadable",
-              "ms": 2031,
+              "ms": 1,
               "type": "function"
             },
             "Proofreader": {
@@ -24428,12 +24427,12 @@
             },
             "Summarizer": {
               "availability": "downloadable",
-              "ms": 2034,
+              "ms": 1,
               "type": "function"
             },
             "Translator": {
               "availability": "downloadable",
-              "ms": 27,
+              "ms": 0,
               "type": "function"
             },
             "Writer": {
@@ -24663,12 +24662,14 @@
               "errorName": 1,
               "nodeListLength": 0,
               "regexpFlag": 1,
-              "tableColumn": 1
+              "tableColumn": 1,
+              "tableColumnSetter": 0
             },
             "worker": {
               "errorName": 1,
               "regexpFlag": 1,
-              "tableColumn": 1
+              "tableColumn": 1,
+              "tableColumnSetter": 0
             }
           },
           "cdp_runtime_enabled": {
@@ -24676,19 +24677,21 @@
               "errorName": 3,
               "nodeListLength": 1,
               "regexpFlag": 2,
-              "tableColumn": 2
+              "tableColumn": 2,
+              "tableColumnSetter": 1
             },
             "worker": {
               "errorName": 1,
               "regexpFlag": 1,
-              "tableColumn": 1
+              "tableColumn": 1,
+              "tableColumnSetter": 0
             }
           },
           "client_hints": {
             "acceptCH": "Sec-CH-UA-Full-Version-List, Sec-CH-UA-Platform-Version, Device-Memory, Sec-CH-Device-Memory, DPR, Sec-CH-DPR, Viewport-Width, Sec-CH-Viewport-Width, RTT, Downlink, ECT",
             "fetch": {
               "device-memory": "16",
-              "downlink": "1.45",
+              "downlink": "1.55",
               "dpr": "1.5",
               "ect": "4g",
               "rtt": "100",
@@ -24709,7 +24712,7 @@
             },
             "img": {
               "device-memory": "16",
-              "downlink": "1.45",
+              "downlink": "1.55",
               "dpr": "1.5",
               "ect": "4g",
               "rtt": "100",
@@ -24725,7 +24728,7 @@
             },
             "js": {
               "connection": {
-                "downlink": 1.45,
+                "downlink": 1.55,
                 "effectiveType": "4g",
                 "rtt": 100,
                 "saveData": false
@@ -24769,7 +24772,7 @@
             },
             "navigation": {
               "device-memory": "16",
-              "downlink": "1.6",
+              "downlink": "1.45",
               "dpr": "1.5",
               "ect": "4g",
               "rtt": "50",
@@ -24805,7 +24808,7 @@
               "Field": "rgb(255, 255, 255)",
               "FieldText": "rgb(0, 0, 0)",
               "GrayText": "rgb(109, 109, 109)",
-              "Highlight": "rgb(0, 120, 212)",
+              "Highlight": "rgb(0, 120, 215)",
               "HighlightText": "rgb(255, 255, 255)",
               "InactiveBorder": "rgb(0, 0, 0)",
               "InactiveCaption": "rgb(255, 255, 255)",
@@ -25016,17 +25019,17 @@
             "size": 48
           },
           "last_modified": {
-            "date": "Mon Dec 07 2026 15:37:01 GMT+0000 (<host-zone>)",
+            "date": "Mon Dec 07 2026 20:27:42 GMT+0000 (<host-zone>)",
             "gapMinutes": 0,
-            "lastModified": "12/07/2026 15:37:01",
+            "lastModified": "12/07/2026 20:27:42",
             "offsetMinutes": 0,
             "temporal": "<host-zone>",
             "timeZone": "<host-zone>"
           },
           "last_modified_tz_override": {
-            "date": "Mon Dec 07 2026 10:37:07 GMT-0500 (Eastern Standard Time)",
+            "date": "Mon Dec 07 2026 15:27:45 GMT-0500 (Eastern Standard Time)",
             "gapMinutes": 300,
-            "lastModified": "12/07/2026 15:37:07",
+            "lastModified": "12/07/2026 20:27:45",
             "offsetMinutes": 300,
             "temporal": "America/New_York",
             "timeZone": "America/New_York"
@@ -29465,7 +29468,6 @@
               "ariaNotify",
               "bgColor",
               "body",
-              "browsingTopics",
               "captureEvents",
               "caretPositionFromPoint",
               "caretRangeFromPoint",
@@ -29709,7 +29711,6 @@
               "aria-notify",
               "autoplay",
               "bluetooth",
-              "browsing-topics",
               "camera",
               "captured-surface-control",
               "ch-device-memory",
@@ -29754,7 +29755,6 @@
               "hid",
               "identity-credentials-get",
               "idle-detection",
-              "interest-cohort",
               "keyboard-map",
               "language-detector",
               "language-model",
@@ -29792,7 +29792,6 @@
               "aria-notify",
               "autoplay",
               "bluetooth",
-              "browsing-topics",
               "camera",
               "captured-surface-control",
               "ch-device-memory",
@@ -29837,7 +29836,6 @@
               "hid",
               "identity-credentials-get",
               "idle-detection",
-              "interest-cohort",
               "keyboard-map",
               "language-detector",
               "language-model",
@@ -30214,8 +30212,6 @@
               "EyeDropper",
               "FeaturePolicy",
               "FederatedCredential",
-              "Fence",
-              "FencedFrameConfig",
               "FetchLaterResult",
               "File",
               "FileList",
@@ -30314,7 +30310,6 @@
               "HTMLDocument",
               "HTMLElement",
               "HTMLEmbedElement",
-              "HTMLFencedFrameElement",
               "HTMLFieldSetElement",
               "HTMLFontElement",
               "HTMLFormControlsCollection",
@@ -31000,7 +30995,6 @@
               "eval",
               "event",
               "external",
-              "fence",
               "fetch",
               "fetchLater",
               "find",
@@ -32011,24 +32005,24 @@
             },
             "webgl": {
               "callsPerMs": {
-                "ALIASED_LINE_WIDTH_RANGE": 11.6,
-                "DEPTH_BITS": 11.2,
-                "MAX_TEXTURE_SIZE": 4546.4,
-                "RED_BITS": 11.2,
-                "RENDERER": 3797.6,
-                "SAMPLES": 12,
-                "UNMASKED_RENDERER_WEBGL": 10.8
+                "ALIASED_LINE_WIDTH_RANGE": 13,
+                "DEPTH_BITS": 12.8,
+                "MAX_TEXTURE_SIZE": 4706.8,
+                "RED_BITS": 12.4,
+                "RENDERER": 3752.2,
+                "SAMPLES": 12.4,
+                "UNMASKED_RENDERER_WEBGL": 11
               },
               "extensionCount": 35,
               "pixelLocalStorage": false
             },
             "webgl2": {
               "callsPerMs": {
-                "ALIASED_LINE_WIDTH_RANGE": 12,
-                "DEPTH_BITS": 12,
-                "MAX_TEXTURE_SIZE": 4222.8,
-                "RED_BITS": 12.4,
-                "RENDERER": 3378.4,
+                "ALIASED_LINE_WIDTH_RANGE": 11.2,
+                "DEPTH_BITS": 11.4,
+                "MAX_TEXTURE_SIZE": 4176.8,
+                "RED_BITS": 11.4,
+                "RENDERER": 3463.2,
                 "SAMPLES": 11.6,
                 "UNMASKED_RENDERER_WEBGL": 11.8
               },
@@ -32169,7 +32163,7 @@
             "connected": true,
             "connectionState": "connected",
             "iceConnectionState": "connected",
-            "ms": 22,
+            "ms": 11,
             "pair": {
               "local": [
                 "host",

@@ -46,16 +46,16 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} \
 # amd64 -> Windows persona; arm64 -> macOS persona (packages/cuttle/internal/fingerprint/args.go).
 FROM debian:trixie-slim AS browser-amd64
 ARG BROWSER_URL_BASE=https://github.com/glim-sh/cuttle/releases/download
-ARG BROWSER_TAG=browser-v158.0.8127.107-1
-ADD --checksum=sha256:bd637e268a0c17b6a727b1652f54c63830fe813b510a6163412d32677961b7aa \
+ARG BROWSER_TAG=browser-v158.0.8127.107-2
+ADD --checksum=sha256:a7463d17e244a6460cb15dee97cc05dbcf21c7633a031b042726c6f4585340a9 \
     ${BROWSER_URL_BASE}/${BROWSER_TAG}/stealth-chromium-linux-x64.tar.gz /tmp/browser.tgz
 RUN mkdir -p /opt/browser && tar -xzf /tmp/browser.tgz -C /opt/browser && rm /tmp/browser.tgz \
     && test -x /opt/browser/chrome
 
 FROM debian:trixie-slim AS browser-arm64
 ARG BROWSER_URL_BASE=https://github.com/glim-sh/cuttle/releases/download
-ARG BROWSER_TAG=browser-v158.0.8127.107-1
-ADD --checksum=sha256:c8b01c368e87b1f1b61d083ce3aa15eb84caad82d4827e59f69bc72bdf423cb5 \
+ARG BROWSER_TAG=browser-v158.0.8127.107-2
+ADD --checksum=sha256:86d4dc6d3973c7f9d87636f1350f83db32b4c82284bc50734b62dd0fe78a6e6e \
     ${BROWSER_URL_BASE}/${BROWSER_TAG}/stealth-chromium-linux-arm64.tar.gz /tmp/browser.tgz
 RUN mkdir -p /opt/browser && tar -xzf /tmp/browser.tgz -C /opt/browser && rm /tmp/browser.tgz \
     && test -x /opt/browser/chrome
