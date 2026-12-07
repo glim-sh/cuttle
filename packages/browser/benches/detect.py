@@ -226,6 +226,19 @@ def production_args() -> list[str]:
     return list(merged.values())
 
 
+def persona_env(argv: list[str]) -> dict[str, str]:
+    """TZ, LANGUAGE and LANG from the persona flags, as the daemon's chromeEnv sets them."""
+    last = {k: v for k, _, v in (a.partition("=") for a in argv)
+            if k in ("--fingerprint-timezone", "--fingerprint-locale")}
+    env = {}
+    if tz := last.get("--fingerprint-timezone"):
+        env["TZ"] = tz
+    if locale := last.get("--fingerprint-locale"):
+        env["LANGUAGE"] = locale
+        env["LANG"] = locale.replace("-", "_") + ".UTF-8"
+    return env
+
+
 class Session:
     def __init__(self, extra: list[str]) -> None:
         self.extra = extra
@@ -235,11 +248,11 @@ class Session:
         self.profile = tempfile.mkdtemp()
         os.mkdir(os.path.join(self.profile, "Default"))
         shutil.copyfile(PREFS, os.path.join(self.profile, "Default", "Preferences"))
-        self.proc = subprocess.Popen(
-            [BINARY, f"--remote-debugging-port={PORT}", f"--user-data-dir={self.profile}",
-             "--no-sandbox", *daemon_base_args(json.loads(GOLDEN.read_text())),
-             "--remote-allow-origins=*", *production_args(), *self.extra, "about:blank"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        argv = [BINARY, f"--remote-debugging-port={PORT}", f"--user-data-dir={self.profile}",
+                "--no-sandbox", *daemon_base_args(json.loads(GOLDEN.read_text())),
+                "--remote-allow-origins=*", *production_args(), *self.extra, "about:blank"]
+        self.proc = subprocess.Popen(argv, env={**os.environ, **persona_env(argv)},
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         targets = None
         for _ in range(120):
             try:
