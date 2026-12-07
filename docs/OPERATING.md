@@ -1191,12 +1191,15 @@ and the viewer shows whichever window is in front. Two fixes keep a handoff usab
 
 - **The phone keyboard follows X input.** The focus stream samples only the browser
   whose window has X focus (see "One browser per container").
-- **Nothing steals focus.**
-  - The CDP proxy adds `focus: false` to a driver's `Target.createTarget`, unless the
-    driver set `focus` or `background` itself, so a new tab in one seed does not
-    raise its window over the one the person is using.
+- **No other seed's window stays in front.**
   - Redeeming a viewer link raises its seed's window, and that seed becomes the
     front seed.
+  - A driver's new tab opens in front of its own window, as Chrome opens it, and
+    raises that window. Once Chrome has answered the `Target.createTarget`, the
+    daemon raises the front seed again, or `main` if the front seed is not running,
+    so a new tab in another seed shows for a moment at most. The daemon never asks
+    Chrome for a background tab: with a driver attached, one reads
+    `outerHeight == innerHeight`, a window with no tab strip.
   - After any other non-main seed's Chrome launches, the daemon raises the front
     seed again, or `main` if the front seed is not running.
 

@@ -130,6 +130,7 @@ type chromePool struct {
 	boundSeeds      atomic.Pointer[map[string]bool]
 	busyCheck       atomic.Pointer[func(string) bool]
 	afterLaunch     func(seedKey string)
+	afterNewTab     func(seedKey string) // a driver's tab opened in front; see cdpSessionOpts
 
 	allowOnionSelfSigned bool
 

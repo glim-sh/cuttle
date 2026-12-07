@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -144,11 +145,16 @@ func (m *multiplexer) serveWS(w http.ResponseWriter, r *http.Request, cp *chrome
 
 	target := "ws://127.0.0.1:" + strconv.Itoa(cp.cdpPort) + "/devtools/" + path
 	_, user, pass := fingerprint.SplitProxyAuth(cp.proxy)
+	var afterNewTab func()
+	if hook := m.pool.afterNewTab; hook != nil {
+		afterNewTab = func() { hook(seedKey) }
+	}
 	proxyCDPWebsocket(r.Context(), clientWS, target, label, cdpSessionOpts{
 		user: user, pass: pass, humanize: m.humanize,
 		keepAlive: cp, locale: cp.locale,
 		allowContexts: m.allowContexts,
 		secrets:       m.pool.secrets, seed: seedKey,
+		afterNewTab: afterNewTab,
 	})
 }
 
@@ -166,6 +172,10 @@ type cdpSessionOpts struct {
 	// with it - the humanizer cannot derive it from the connection.
 	secrets *secretStore
 	seed    string
+	// afterNewTab runs, off the proxy loop, once Chrome has opened a driver's
+	// tab in front (see newTabReplies), which also brings this seed's window
+	// forward.
+	afterNewTab func()
 }
 
 // proxyCDPWebsocket pipes CDP frames between the client and the seed's Chrome.
@@ -239,8 +249,9 @@ func proxyCDPWebsocket(ctx context.Context, clientWS *websocket.Conn, target, la
 	// goroutine calls, when the client asked to go (Browser.close).
 	clientLeaving := false
 
+	newTabs := &newTabReplies{pending: map[string]struct{}{}}
+
 	// preprocessClient applies the client->browser guardrails to one frame:
-	// preventTargetFocusSteal opens a new target in the background;
 	// blockContextCreation answers and drops it; the humanizer may replace an
 	// Input.* command with a motion sequence it answers itself; proxy-auth rewrites
 	// Fetch.enable. done=true means the frame was fully handled - do not forward.
@@ -248,7 +259,6 @@ func proxyCDPWebsocket(ctx context.Context, clientWS *websocket.Conn, target, la
 		if typ != websocket.MessageText {
 			return data, false
 		}
-		data = preventTargetFocusSteal(data)
 		if allowContexts {
 			data = stripContextIdentityOverrides(data)
 		} else if blocked, resp := blockContextCreation(data); blocked {
@@ -297,6 +307,9 @@ func proxyCDPWebsocket(ctx context.Context, clientWS *websocket.Conn, target, la
 		// frame now carries the real value, so it is forwarded as-is and the
 		// humanizer (which does not run in that mode) never sees the stale decode.
 		if msg, ok := decodeCDP(data); ok {
+			if opts.afterNewTab != nil {
+				newTabs.track(msg)
+			}
 			rewritten, handled := h.handleSecretMsg(msg)
 			switch {
 			case handled:
@@ -458,6 +471,9 @@ func proxyCDPWebsocket(ctx context.Context, clientWS *websocket.Conn, target, la
 		}
 		if isAttach {
 			data = stampSWContext(data)
+		}
+		if typ == websocket.MessageText && newTabs.opened(data) {
+			go opts.afterNewTab()
 		}
 		// A failed send ends only the client side. Keep reading: the client reader
 		// goroutine ends the connection once it has dismissed the client's open
@@ -1104,32 +1120,70 @@ func asInt(v any) (int64, bool) {
 	return i, true
 }
 
-func preventTargetFocusSteal(data []byte) []byte {
-	if !bytes.Contains(data, []byte("Target.createTarget")) {
-		return data
+const methodCreateTarget = "Target.createTarget"
+
+var methodKeyBytes = []byte(`"method"`)
+
+// newTabReplies tracks a driver's createTarget commands that open their tab in
+// front, keyed by session and id, until Chrome answers them. The proxy forwards
+// createTarget as sent and never defaults it to the background: a background
+// tab under focus emulation reads outerHeight == innerHeight, a window without
+// a tab strip (docs/knowledge/findings/background-tab-reads-no-window-chrome.md).
+type newTabReplies struct {
+	mu      sync.Mutex
+	count   atomic.Int32 // len(pending), read on every browser frame without the lock
+	pending map[string]struct{}
+}
+
+// opensInFront mirrors Chrome's own rule: background:true or focus:false opens
+// the tab behind the current one, anything else in front.
+func opensInFront(params any) bool {
+	p, _ := params.(map[string]any)
+	background, _ := p["background"].(bool)
+	focus, set := p["focus"].(bool)
+	return !background && (focus || !set)
+}
+
+func newTabKey(msg map[string]any) (string, bool) {
+	id, ok := msg[cdpID].(json.Number)
+	return asString(msg[cdpSessionID]) + "\x00" + id.String(), ok
+}
+
+func (n *newTabReplies) track(msg map[string]any) {
+	if asString(msg[cdpMethod]) != methodCreateTarget || !opensInFront(msg[cdpParams]) {
+		return
+	}
+	key, ok := newTabKey(msg)
+	if !ok {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.pending[key] = struct{}{}
+	n.count.Store(int32(len(n.pending))) //nolint:gosec // bounded by a driver's in-flight commands
+}
+
+// opened reports whether data answers a tracked command with a tab. A failed
+// create is forgotten too, but opened nothing.
+func (n *newTabReplies) opened(data []byte) bool {
+	if n.count.Load() == 0 || bytes.Contains(data, methodKeyBytes) {
+		return false
 	}
 	msg, ok := decodeCDP(data)
-	if !ok || asString(msg[cdpMethod]) != "Target.createTarget" {
-		return data
+	if !ok {
+		return false
 	}
-	params, _ := msg[cdpParams].(map[string]any)
-	if params == nil {
-		if raw, exists := msg[cdpParams]; exists && raw != nil {
-			return data
-		}
-		params = map[string]any{}
-		msg[cdpParams] = params
+	key, ok := newTabKey(msg)
+	if !ok {
+		return false
 	}
-	if _, exists := params["focus"]; exists {
-		return data
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if _, tracked := n.pending[key]; !tracked {
+		return false
 	}
-	if _, exists := params["background"]; exists {
-		return data
-	}
-	params["focus"] = false
-	out, err := json.Marshal(msg)
-	if err != nil {
-		return data
-	}
-	return out
+	delete(n.pending, key)
+	n.count.Store(int32(len(n.pending))) //nolint:gosec // see track
+	_, created := msg["result"]
+	return created
 }

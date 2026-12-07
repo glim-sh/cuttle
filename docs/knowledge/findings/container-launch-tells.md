@@ -4,7 +4,7 @@ title: Launch and X-server tells a headed container adds on top of the browser
 description: In cuttle's headed Linux container, four page-visible tells came from the X server and the launch, not the patched binary - Xvfb resets when its last client leaves and drops an uploaded keymap unless run with -noreset; --no-sandbox without --test-type shows an infobar that adds 56px of window chrome; Chrome's Linux custom frame adds 4px per side where real maximized Chrome has none; Chrome's X11 backend shrinks a window requested at exactly the display size by 1px, so only a WM maximize fills the screen - and only a probe of the browser the daemon itself launches sees them.
 tags: [stealth, docker, xvfb, x11, keyboard, window, infobar, gates]
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: "2026-09-29T20:49:00+00:00" }
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-07T17:17:15+00:00" }
 sources:
   - id: measure
     resource: "Measurement on 2026-09-29: the stealth-Chromium 154 release binaries in per-persona test images, started through the image entrypoint, browser launched by cuttle serve, detect.py attached to serve's CDP endpoint; navigator.keyboard.getLayoutMap() and outerWidth/outerHeight minus innerWidth/innerHeight, before and after each fix"
@@ -115,7 +115,9 @@ and its `--fingerprint-webrtc-ip`.[^measure] detect.py now seeds the prefs
 script is shared with the gates.[^detect][^keymap] The authoritative check
 is still a daemon-level probe: start the image through its entrypoint, let
 `cuttle serve` launch the browser, and attach the detector to serve's CDP
-endpoint.
+endpoint. That probe reads the launch tab, and a tab a driver opens through
+the daemon can read differently
+([a background tab reads no window chrome](/findings/background-tab-reads-no-window-chrome.md)).
 
 [^measure]: Daemon-level measurements of the 154 image
 [^realref]: Real-Chrome 154 baselines

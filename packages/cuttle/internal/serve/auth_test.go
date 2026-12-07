@@ -125,14 +125,20 @@ func TestRaiseSeedAndRestoreFront(t *testing.T) {
 	if !p.raiseSeed(t.Context(), "other") || p.handover.front != "other" {
 		t.Fatal("raise did not record front seed")
 	}
-	if !p.restoreFrontSeed(t.Context()) || p.handover.front != "other" {
+	if !p.restoreFrontSeed(t.Context(), "") || p.handover.front != "other" {
 		t.Fatal("restore lost front seed")
+	}
+	if !p.restoreFrontSeed(t.Context(), reservedSeed) || p.handover.front != "other" {
+		t.Fatal("another seed's new tab did not restore the front seed")
+	}
+	if p.restoreFrontSeed(t.Context(), "other") {
+		t.Fatal("the front seed's own new tab raised it again")
 	}
 	if p.raiseSeed(t.Context(), "missing") || p.handover.front != "other" {
 		t.Fatal("failed raise changed front seed")
 	}
 	p.processes["other"].process.(*handoverProcess).crash()
-	if !p.restoreFrontSeed(t.Context()) || p.handover.front != reservedSeed {
+	if !p.restoreFrontSeed(t.Context(), "") || p.handover.front != reservedSeed {
 		t.Fatal("restore did not fall back to main")
 	}
 	// raiseSeed takes pool keys: in pool mode "main" is an ordinary seed, so it
