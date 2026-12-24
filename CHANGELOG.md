@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.18.1](https://github.com/glim-sh/cuttle/compare/v0.18.0...v0.18.1) - 2026-12-24
+
+### <!-- 2 -->🐛 Bug Fixes
+- **deps:** go 1.27.5 for five stdlib advisories, golangci-lint 2.16 ([#195](https://github.com/glim-sh/cuttle/pull/195)) ([d0f3071](https://github.com/glim-sh/cuttle/commit/d0f3071e2dbf2b5759b0d8b26a89aa2eae1a141c))
+  Builds with Go 1.27.5, closing five standard library advisories in
+  net/http and encoding/json (GO-2026-7037, 7038, 7049, 7051, 7052). No
+  action needed.
+
+### <!-- 5 -->📚 Documentation
+- **knowledge:** Chromium 158 profile rollback and evaluate-click popups ([#194](https://github.com/glim-sh/cuttle/pull/194)) ([178ce24](https://github.com/glim-sh/cuttle/commit/178ce245cb54f78ba095370849c18df62e445faf))
+  No user-facing change: a knowledge-base note on rolling back from
+  Chromium 158 to 156 and on which popups 0.18.0 still opens.
+
+**Full Changelog**: https://github.com/glim-sh/cuttle/compare/v0.18.0...v0.18.1
+
 ## [0.18.0](https://github.com/glim-sh/cuttle/compare/v0.17.16...v0.18.0) - 2026-12-07
 
 ### <!-- 0 -->🛠 Breaking Changes
