@@ -1,8 +1,8 @@
-version: 3
+version: 4
 skills:
   https://github.com/tenequm/skills::go-dev:
     destination: .claude/skills/go-dev,.agents/skills/go-dev
-    hash: eb00b4c39eb2cf5c18f05dd055df84c327f2fe8024d5976c5bf2da59bca8d39c
+    hash: eec119fedd293eed5e2e98cc08bf496e4dd7543d8746ed82da06bf7ded7eb5c6
     skill: go-dev
     description: Opinionated Go setup with golangci-lint v2, gofumpt, gotestsum, golang-migrate, and just. Use when starting a Go project, configuring lint, format, test, coverage or CI, writing a Justfile, wiring migrations, or leaving a Makefile workflow.
     source: https://github.com/tenequm/skills

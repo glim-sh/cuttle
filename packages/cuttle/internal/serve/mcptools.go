@@ -554,7 +554,7 @@ func (a *aggregator) download(s *agentSession, in downloadIn) (downloadOut, erro
 	}
 	head = head[:n]
 	sum := sha256.New()
-	sum.Write(head)
+	_, _ = sum.Write(head) // a hash.Hash write never fails
 	rest, err := io.Copy(sum, f)
 	if err != nil {
 		return downloadOut{}, fmt.Errorf("read download: %w", err)
